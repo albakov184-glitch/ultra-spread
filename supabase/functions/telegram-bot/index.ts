@@ -1960,30 +1960,30 @@ const blAt = (n: string) => '@' + n;
 // Ключ — в Supabase → Edge Functions → Secrets (FRAUDEX_API_KEY). Без ключа всё работает как раньше, просто без Fraudex
 const FDX_KEY = Deno.env.get('FRAUDEX_API_KEY') ?? '';
 const FDX_URL = 'https://fraudex-api.fraudex-service.top';
-// Что кроме ника нужно Fraudex на каждой бирже, и сколько символов может быть в маске (по их документации)
-const FDX_EX: Record<string, { uid?: boolean; mask?: number; nick: number }> = {
-  bybit: { uid: true, mask: 50, nick: 100 }, htx: { uid: true, nick: 100 }, gate: { mask: 100, nick: 100 }, mexc: { mask: 64, nick: 100 }, bitget: { mask: 64, nick: 100 },
-  rapira: { mask: 64, nick: 100 }, cryptobot: { mask: 128, nick: 255 }, binance: { mask: 64, nick: 255 }, xrocket: { mask: 128, nick: 255 }, abcex: { mask: 64, nick: 255 }, kucoin: { mask: 128, nick: 255 } };
-const BL_EXCH = [...Object.keys(FDX_EX), 'okx', 'other'];   // биржи, которые можно выбрать в жалобе
+// Биржи Fraudex (API v2): для проверки и жалобы достаточно type, exchange и nick. uid и mask Fraudex игнорирует — не отправляем.
+// Ник Fraudex сверяет точно, с учётом регистра, поэтому регистр не меняем. Значение — максимальная длина ника
+const FDX_EX: Record<string, { nick: number }> = {
+  bybit: { nick: 100 }, htx: { nick: 100 }, gate: { nick: 100 }, mexc: { nick: 100 }, bitget: { nick: 100 }, rapira: { nick: 100 },
+  cryptobot: { nick: 255 }, binance: { nick: 255 }, xrocket: { nick: 255 }, abcex: { nick: 255 }, kucoin: { nick: 255 } };
+const BL_EXCH = [...Object.keys(FDX_EX), 'okx', 'other'];   // биржи, которые можно выбрать в жалобе (okx и other во Fraudex не уходят)
 const FDX_BIG = (d: string) => /^[1-9][0-9]{0,18}$/.test(d) && (d.length < 19 || d <= '9223372036854775807');   // число до 2^63−1, как просит Fraudex
 const fdxCtl = (v: string) => /[\u0000-\u001f\u007f]/.test(v);
-type FdxIds = { exchange?: unknown; nick?: unknown; uid?: unknown; mask?: unknown };
-// Контрагент на бирже — только с полным набором полей для этой биржи, иначе null
+type FdxIds = { exchange?: unknown; nick?: unknown };
+// Контрагент на бирже: биржа из списка Fraudex + ник (регистр сохраняем), иначе null
 function fdxAgent(o: FdxIds) {
-  const ex = String(o.exchange ?? '').toLowerCase(), r = FDX_EX[ex]; if (!r) return null;
-  const nick = String(o.nick ?? '').trim().replace(/^@+/, ''), uid = String(o.uid ?? '').trim(), mask = String(o.mask ?? '').trim();
+  const ex = String(o.exchange ?? '').toLowerCase().trim(), r = FDX_EX[ex]; if (!r) return null;
+  const nick = String(o.nick ?? '').trim().replace(/^@+/, '');
   if (!nick || nick.length > r.nick || fdxCtl(nick)) return null;
-  const t: Record<string, string> = { type: 'agent', exchange: ex, nick };
-  if (r.uid) { if (!FDX_BIG(uid)) return null; t.uid = uid; }
-  if (r.mask) { if (!mask || mask.length > r.mask || fdxCtl(mask) || /\s/.test(mask)) return null; t.mask = mask; }
-  return t;
+  return { type: 'agent', exchange: ex, nick };
 }
-// Реквизит: карта — 16 или 19 цифр, телефон — 10–12 цифр (Россия, Казахстан, Узбекистан)
+// Реквизит: карта — 16 или 19 цифр; телефон — мобильный РФ/КЗ (+7…) или Узбекистана (+998…), приводим к виду +79991234567
 function fdxReq(v: unknown) {
   const raw = String(v ?? '').trim(), d = raw.replace(/[\s()+-]/g, '');
   if (!raw || raw.length > 24 || !/^\d+$/.test(d)) return null;
   if ((d.length === 16 || d.length === 19) && FDX_BIG(d)) return { type: 'requisite', kind: 'card', value: d };
-  if (d.length >= 10 && d.length <= 12) return { type: 'requisite', kind: 'phone', value: raw };
+  if (d.length === 10) return { type: 'requisite', kind: 'phone', value: '+7' + d };
+  if (d.length === 11 && (d[0] === '7' || d[0] === '8')) return { type: 'requisite', kind: 'phone', value: '+7' + d.slice(1) };
+  if (d.length === 12 && d.startsWith('998')) return { type: 'requisite', kind: 'phone', value: '+' + d };
   return null;
 }
 function fdxTg(v: unknown) {
@@ -1991,6 +1991,14 @@ function fdxTg(v: unknown) {
   if (/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(raw)) return { type: 'telegram', username: '@' + raw };
   if (FDX_BIG(raw)) return { type: 'telegram', telegram_id: raw };
   return null;
+}
+// Дополнительная цель жалобы (поле req): карта или телефон, либо Telegram — «@username» или «tg:123456789».
+// Числовой ID пишем только с префиксом tg:, иначе его не отличить от телефона
+function fdxExtra(v: unknown) {
+  const raw = String(v ?? '').trim();
+  if (/^tg:/i.test(raw)) { const id = raw.slice(3).trim(); return FDX_BIG(id) ? { type: 'telegram', telegram_id: id } : null; }
+  if (raw.startsWith('@')) return fdxTg(raw);
+  return fdxReq(raw);
 }
 async function fdx(path: string, body: unknown): Promise<{ status: number; data: Record<string, unknown> }> {
   try {
@@ -2001,7 +2009,7 @@ async function fdx(path: string, body: unknown): Promise<{ status: number; data:
 // Одобренную жалобу — во Fraudex: ник с данными биржи и/или карта, телефон. ID отзыва у них — p2pro-<номер жалобы>
 async function fdxPush(r: BlRow) {
   if (!FDX_KEY || !BL_NEW || r.fdx === 'sent') return r.fdx ?? '';
-  const targets = [fdxAgent({ exchange: r.exchange, nick: r.shown || r.nick, uid: r.uid, mask: r.mask }), fdxReq(r.req)].filter(Boolean);
+  const targets = [fdxAgent({ exchange: r.exchange, nick: r.shown || r.nick }), fdxExtra(r.req)].filter(Boolean);
   if (!targets.length) return '';
   const text = (blKind(r) + (r.note ? '. ' + r.note : '')).replace(/[\u0000-\u0008\u000b-\u001f]/g, ' ').slice(0, 5000);
   const res = await fdx('/v1/blacklist/reviews/add', { id: 'p2pro-' + r.id, text, targets });
@@ -2330,18 +2338,18 @@ async function blApi(body: Record<string, unknown>) {
       return aj({ nick, found: !!s, n: s?.n ?? 0, first: s?.first ?? null, last: s?.last ?? null, kinds: s?.kinds ?? {},
         items: rows.slice(0, 30).map((r) => ({ at: r.created_at, kind: blKind(r), note: r.note })) });
     }
-    if (act === 'fdx') {   // проверка во Fraudex: биржа (ник + UID/маска), карта, телефон или Telegram
+    if (act === 'fdx') {   // проверка во Fraudex: биржа (биржа + ник), карта, телефон или Telegram
       if (!FDX_KEY) throw new Error('Проверка Fraudex пока не подключена');
       const k = String(body.kind ?? '');
       const t = k === 'agent' ? fdxAgent(body) : k === 'req' ? fdxReq(body.value) : k === 'tg' ? fdxTg(body.value) : null;
       if (!t) {
-        if (k === 'agent') { const r = FDX_EX[String(body.exchange ?? '').toLowerCase()]; throw new Error(r ? `Заполните: ник${r.uid ? ', UID (только цифры)' : ''}${r.mask ? ', маску профиля' : ''}` : 'Выберите биржу'); }
+        if (k === 'agent') { const r = FDX_EX[String(body.exchange ?? '').toLowerCase()]; throw new Error(r ? 'Впишите ник (точно, с учётом регистра)' : 'Выберите биржу'); }
         throw new Error(k === 'tg' ? 'Впишите @username (от 5 символов) или числовой Telegram ID' : 'Карта — 16 или 19 цифр, телефон — с кодом страны');
       }
       if (fdxFlood(u.id)) throw new Error('Слишком много проверок — подождите минуту');
       const res = await fdx('/v1/blacklist/check', { target: t });
       if (res.status !== 200) {
-        console.error('fdx check', res.status, res.data);
+        console.error('fdx check', res.status, res.data);   // 401/403 — проблема с ключом: видно только в логах, пользователю — общий ответ
         throw new Error(res.status === 422 ? 'Fraudex не принял данные — проверьте, что всё вписано верно' : 'Fraudex сейчас не отвечает — попробуйте позже');
       }
       const url = typeof res.data.bot_url === 'string' && /^https:\/\/t\.me\//.test(res.data.bot_url) ? res.data.bot_url : null;
@@ -2360,13 +2368,14 @@ async function blApi(body: Record<string, unknown>) {
       const kindText = kind === 'other' ? String(body.kind_text ?? '').trim().slice(0, 60) : '';
       if (kind === 'other' && !kindText) throw new Error('Напишите, что случилось');
       const note = String(body.note ?? '').trim().slice(0, 1000);
-      // Биржа и данные профиля — по желанию. С полным набором жалоба после проверки уйдёт и во Fraudex
+      // Биржа — по желанию: с биржей и ником жалоба после проверки уйдёт и во Fraudex (UID и маска не нужны)
       const exchange = String(body.exchange ?? '').toLowerCase().trim();
       if (exchange && !BL_EXCH.includes(exchange)) throw new Error('Неизвестная биржа');
-      const uid = String(body.uid ?? '').replace(/\s/g, ''), mask = String(body.mask ?? '').trim(), req = String(body.req ?? '').trim();
-      if (uid && !FDX_BIG(uid)) throw new Error('UID — это только цифры');
-      if (mask && (mask.length > 128 || fdxCtl(mask) || /\s/.test(mask))) throw new Error('Маска профиля указана неверно');
-      if (req && !fdxReq(req)) throw new Error('Карта — 16 или 19 цифр, телефон — с кодом страны');
+      let uid = String(body.uid ?? '').replace(/\s/g, ''), mask = String(body.mask ?? '').trim(); const req = String(body.req ?? '').trim();
+      // UID и маску Fraudex больше не требует и игнорирует: если приложение их ещё присылает — сохраняем только аккуратные значения, ошибки не показываем
+      if (uid && !FDX_BIG(uid)) uid = '';
+      if (mask && (mask.length > 128 || fdxCtl(mask) || /\s/.test(mask))) mask = '';
+      if (req && !fdxExtra(req)) throw new Error('Карта — 16 или 19 цифр, телефон — с кодом страны (+7… или +998…), Telegram — @username или tg:ID');
       const imgs = (Array.isArray(body.images) ? body.images : []).slice(0, 3).map(blImage);
       if (!imgs.length) throw new Error('Приложите хотя бы один скрин');
       if (imgs.some((x) => !x)) throw new Error('Скрин должен быть картинкой JPG или PNG до 2 МБ');
