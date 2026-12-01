@@ -626,6 +626,9 @@ details.fees[open] summary .chev { transform: rotate(90deg); }
 .pill.wait.bl-pill i { animation: blPulse 1.4s ease-in-out infinite; } @keyframes blPulse { 50% { opacity: .3; } }
 .bl-note { display: flex; align-items: center; gap: 8px; } .bl-note svg { width: 17px; height: 17px; flex: none; }
 .br-drop svg { width: 20px; height: 20px; margin-right: 8px; flex: none; }
+.fdx-box { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 14px; background: var(--surface-2); border: 1px solid var(--line); }
+.fdx-h { display: flex; align-items: center; gap: 8px; } .fdx-h .muted { margin-left: auto; }
+.fdx-logo { height: 24px; width: auto; border-radius: 7px; flex: none; display: block; }
 .bl-warn { display: flex; gap: 12px; align-items: center; padding: 12px; border-radius: 14px; background: var(--neg-soft); border: 1px solid rgba(255,107,107,.3); }
 .bl-warn b { color: var(--neg); }
 .bl-ok { padding: 12px; border-radius: 14px; background: var(--pos-soft); color: var(--pos); font-weight: 600; }
@@ -1259,6 +1262,7 @@ img { max-width: 100%; }
     </div>
     <datalist id="cpList"></datalist>
     <div class="note-box" id="cpWarn" hidden></div>
+    <div id="fdxDeal" hidden></div>
     <label class="field"><span>Заметка о сделке (необязательно)</span>
       <div class="inp text"><input id="note" type="text" placeholder="Например: способ оплаты, СБП"></div>
     </label>
@@ -1433,10 +1437,10 @@ img { max-width: 100%; }
           <button class="btn primary bl-btn" id="blGo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg>Проверить</button>
           <div id="blRes" class="bl-res"></div>
         </div>
-        <div class="card" data-pane="fdx-off" hidden>
+        <div class="card" data-pane="check" hidden>
           <div class="card-h"><span class="card-t">Проверить во Fraudex</span><button class="info" data-info="fdx" aria-label="Что такое Fraudex">i</button></div>
-          <span class="muted small" style="margin-top:-4px">Большая база мошенников: проверка по номеру карты, телефону или Telegram</span>
-          <div class="seg sm" id="fxKind"><button data-fxk="req" class="on">Карта / телефон</button><button data-fxk="tg">Telegram</button></div>
+          <span class="muted small" style="margin-top:-4px">Большая база мошенников: проверка по нику на бирже, карте, телефону или Telegram</span>
+          <div class="seg sm" id="fxKind"><button data-fxk="agent" class="on">Ник на бирже</button><button data-fxk="req">Карта / телефон</button><button data-fxk="tg">Telegram</button></div>
           <div id="fxForm" style="display:flex;flex-direction:column;gap:10px"></div>
           <button class="btn primary bl-btn" id="fxGo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg>Проверить</button>
           <div id="fxRes" class="bl-res"></div>
@@ -1609,8 +1613,8 @@ const DEFAULT = {
   cps: []
 };
 const FREE_DAYS = 7;    // в Free история и аналитика видны за последние 7 дней
-// Fraudex в приложении пока выключен: ждём от них поиск только по нику. Включить — FDX_ON = true и вернуть блоку проверки data-pane="check"
-const FDX_ON = false;
+// Fraudex в приложении. Поиск по бирже идёт только по нику (API v2). Выключить, если что-то сломалось: FDX_ON = false
+const FDX_ON = true;
 const FREE_LIMIT = 15;  // и сохранить можно не больше 15 сделок за календарный месяц
 
 function load() {
@@ -2373,6 +2377,7 @@ const CPS = { good: 'Надёжный', mid: 'Осторожно', bad: 'Чёр�
 const tradeCps = t => [t.cp, t.cp2, ...(t.sellers || []).map(x => x.cp)].map(x => (x || '').trim()).filter(Boolean);
 const findCp = name => { const n = (name || '').trim().toLowerCase(); return n ? S.cps.find(c => c.name.toLowerCase() === n) : null; };
 function renderCpWarn() {
+  fdxDealRender();
   const d = S.draft, tri = d.mode === 'tri';
   const names = [d.cp, ...(tri ? (d.triParts ? d.sellers.map(x => x.cp) : [d.cp2]) : [])];
   const found = names.map(findCp).filter(c => c && c.status !== 'new');
@@ -2439,6 +2444,7 @@ function openCp(name) {
     <div class="chips" style="flex-wrap:wrap">${['good', 'mid', 'bad', 'new'].map(k => `<button data-cpset="${k}" data-name="${esc(c.name)}" class="chip ${c.status === k ? 'on' : ''}">${{ good: 'Надёжный', mid: 'Осторожно', bad: 'Мошенник', new: 'Без отметки' }[k]}</button>`).join('')}</div>
     ${blHit(c.name) ? `<div class="bl-warn"><div class="bl-ic">${BLI.alert}</div><div><b>В общей базе P2Pro</b><span>${blHit(c.name).n} ${plural(blHit(c.name).n, 'жалоба', 'жалобы', 'жалоб')}: ${esc(blKinds(blHit(c.name)))}</span></div></div>` : ''}
     <div class="row2"><button class="btn bl-btn" data-blcheck="${esc(c.name)}">${BLI.shield}Проверить в базе</button><button class="btn danger bl-btn" data-blreport="${esc(c.name)}">${BLI.flag}Пожаловаться</button></div>
+    ${cpFdxHtml(c.name)}
     <div class="inp text"><input id="cpEditNote" data-name="${esc(c.name)}" type="text" value="${esc(c.note || '')}" placeholder="Общая заметка о человеке" aria-label="Общая заметка"></div>
     <div class="cp-stats">
       <div class="kpi"><span class="label">Сделок</span><span class="v">${deals.length}</span></div>
@@ -2517,9 +2523,9 @@ async function blCheck(nick, into) {
   } catch (e) { const t = `<div class="note-box bad">${esc(e.message)}</div>`; if (box) box.innerHTML = t; else if ($('blSheetRes')) $('blSheetRes').innerHTML = t; }
 }
 /* ---------- Fraudex: проверка контрагента в базе партнёра (через наш сервер, только PRO) ---------- */
-// [ключ, название, нужен UID, нужна маска] — как требует Fraudex
-const FX_EX = [['bybit', 'Bybit', 1, 1], ['htx', 'HTX', 1, 0], ['bitget', 'Bitget', 0, 1], ['gate', 'Gate', 0, 1], ['mexc', 'MEXC', 0, 1], ['binance', 'Binance', 0, 1],
-  ['kucoin', 'KuCoin', 0, 1], ['rapira', 'Rapira', 0, 1], ['abcex', 'ABCEX', 0, 1], ['cryptobot', 'CryptoBot', 0, 1], ['xrocket', 'xRocket', 0, 1]];
+// [ключ, название, нужен UID, нужна маска]. По документации Fraudex v2 хватает ника, поэтому UID и маска везде 0 (поля не показываются)
+const FX_EX = [['bybit', 'Bybit', 0, 0], ['htx', 'HTX', 0, 0], ['bitget', 'Bitget', 0, 0], ['gate', 'Gate', 0, 0], ['mexc', 'MEXC', 0, 0], ['binance', 'Binance', 0, 0],
+  ['kucoin', 'KuCoin', 0, 0], ['rapira', 'Rapira', 0, 0], ['abcex', 'ABCEX', 0, 0], ['cryptobot', 'CryptoBot', 0, 0], ['xrocket', 'xRocket', 0, 0]];
 const fxEx = k => FX_EX.find(x => x[0] === k);
 // Маску можно вставить ссылкой на профиль — достаём ID из ссылки
 function fxMask(v) {
@@ -2539,7 +2545,7 @@ function fxIdsHtml(pre, ex, opt) {
   return (e[2] ? `<div class="inp text"><input id="${pre}Uid" type="text" inputmode="numeric" placeholder="UID${tail}" maxlength="19" aria-label="UID"></div>` : '')
     + (e[3] ? `<div class="inp text"><input id="${pre}Mask" type="text" placeholder="${ex === 'gate' ? 'biz_uid' : 'Маска'} или ссылка на профиль${tail}" maxlength="400" aria-label="Маска профиля"></div>` : '');
 }
-let fxK = 'req', fxX = 'bybit';   // проверка по бирже (agent) скрыта, пока Fraudex не сделает поиск только по нику
+let fxK = 'agent', fxX = 'bybit';   // по умолчанию — проверка ника на бирже
 function fxRender() {
   document.querySelectorAll('[data-fxk]').forEach(b => b.classList.toggle('on', b.dataset.fxk === fxK));
   const v = { nick: $('fxNick')?.value || '', uid: $('fxUid')?.value || '', mask: $('fxMask')?.value || '' };
@@ -2566,9 +2572,70 @@ async function fxCheck() {
     box.innerHTML = (j.found
       ? `<div class="bl-warn"><div class="bl-ic">${BLI.alert}</div><div><b>Есть жалобы во Fraudex</b><span>${j.n} ${plural(j.n, 'отзыв', 'отзыва', 'отзывов')}${j.last ? ` · последний ${fmtDay(dayKey(j.last))}` : ''}</span></div></div>`
       : `<div class="bl-ok"><span class="bl-ok-ic">${BLI.check}</span><span>Во Fraudex жалоб нет</span></div><span class="muted small">Это не гарантия честности — проверьте ник и в общей базе P2Pro выше.</span>`)
-      + (j.url ? `<button class="btn" data-fxopen="${esc(j.url)}">${j.found ? 'Читать отзывы во Fraudex' : 'Открыть карточку во Fraudex'}</button>` : '');
+      + (j.url ? `<button class="btn" data-fxopen="${esc(j.url)}">${j.found ? 'Читать отзывы во Fraudex' : 'Открыть карточку во Fraudex'}</button><span class="muted small">${FDX_SALE}</span>` : '');
   } catch (e) { box.innerHTML = `<div class="note-box bad">${esc(e.message)}</div>`; }
 }
+// Скидка для пользователей P2Pro по договорённости с Fraudex: включается сама при переходе по ссылке bot_url
+const FDX_SALE = 'Для пользователей P2Pro: −30% на первую покупку Fraudex и −15% постоянно';
+const FDX_CACHE = new Map();   // «биржа|ник» → { at, j }: один и тот же ник во Fraudex не спрашиваем чаще раза в 5 минут (ник у них с учётом регистра)
+async function fdxAsk(ex, nick) {
+  const key = ex + '|' + nick, hit = FDX_CACHE.get(key);
+  if (hit && Date.now() - hit.at < 300e3) return hit.j;
+  const j = await blCall('fdx', { kind: 'agent', exchange: ex, nick });
+  FDX_CACHE.set(key, { at: Date.now(), j }); return j;
+}
+const FDX_LOGO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAK4AAAAwCAIAAAAHAtaKAAAX9UlEQVR42u17e5SV1ZXnb+9zvu8+6lYVRQHF+1Hy0IAEjK5kFCNC1BhnRaZ90KNOSMbRSVaTOEmrZEZlGdaMZrU6MklWj71iT+Lq1qgduzMYOwjjIwR1FDCGAPKwUJCXFNSDqlv33u87Z+/54xTXm+IhRmOPSW1Yq6q+c75zvnX2Pr/z248DDMqgDMqgDMqgDMqgDMqgDMqgDMqgDMqg/H5iBpfgFIVA4cdxWgAC4wTNHxexv//SEDEzEQFQ1eov3vs/NiMgVhCgUBiKARECKcIzAik8oCCCssJB/6TAxJg/JeQkEINBJwBRAwYxjGFEH2fYe/9gEHZ/S0vLvHnzZs+ePWbMmCiKOjo6duzY8atf/eq1115L01T1j2hrEDNAIK9+3MxFhdZ5adJHxIASx+jdu2PN3eRLAAkBKn8SB0SwAyL69re/fdNNN7W0tBzb57rrrnv44YeNMX88JwWBFQbWw+fH/qvmmV9KSkViAxWyOd+xBS/cy75EsEIplPDxPCHs+7KDIA8//PDChQsBOOcCQlQ7JEmybt262ocfawsIOmWoEAk5eEil6Eo9vtSFqilUOiDiCQQlJUAVDCiggWdqWJvANaCBgRJIITj699EfBMjAL3i3VQkgsBwdJ/AU/ehNwRjjnFuyZMnChQuTJImiyFqrqiIS2KK1ds2aNdu3b2dmEflYEUNoWGegf8VJlRhgqCcNHJEAkCFiBhtiAyViQ2SgBFWQqIIADifF0aE06JgIKgQGBASoAUAQ6FEtk1EKxlQ1BHP0DFdRBSkBrFbZKZhISInUCJwykcoH3H2nagrM7JwbNmzYzTff7L03xoTDokohrbUAHnvssdC5agpEdCxCBHRR1eOCR2it/nmibgOOrdr+p8J1fveVsD/DQ1KKAMcgZVawKKDCygR4fo9dqAxVJQWBhKj/AZECIAONACWtKFzADVLLIj68AK1175WgEJaIKCWCwgpEOGElApGyUU6NqoKVVC3gPiJTUNXzzz9/2LBhwRQAiAgzP//889///vettRdccMGqVavC82MVE3RgjAkQEp7XajGMGZoGqIqZwwcEBBqg2lM5jKoWcILORyE9cCEj6lRVgH66o4BEMRxbZ2s37rESi/FQT/1skyDqRdWHOYBUCUwWgFcfeIgQyIhxMNCk9oBQtYaE4VkhJhIIkYABIfUC61kAYWWoV/7ds+UPZwpBB6effnp1NUMs4eDBgwsWLOju7gbw+OOPVzuHkEPVJphDBKafXjQ2No4ePbqvr2/37t1EZIxJ0zQ0hdahQ4c2NDQQUW9v7+HDhzs7O8NQURQ552rVGV6vmsiJVB4saQDw1BiW9ocIOFLvxDmihqhxXKbQyCYj5WK5982k2A5ADJROZnmeVKwSOEo59YkAUVQf5UfabANIpNyT9nY41wEgYoJGKSUgYmFks6lTEqm6dURM3kcoOTUe3oMYliQVZMlYRipq2UOtA9UbKXqkf3BTsNY2NDQkSTJ8+PDqPlZVZt69e7dzrrm5OTzs7u4OGv3Rj340c+ZM5xwze+/jOL7jjjuefPLJK6+88rrrrps9e/aoUaMeeuihG264IdhBJpO58MILL7744nPOOWfy5MmNjY1RFBFRmqbd3d07dux47rnnHnnkka1bt1aRIDgp119//eLFi8vlciAuxpiurq6rr766vb29ttvChQtvvfXWJEkCLAWGe9VVV+3Zs4eZRUPIiMWnmboJI2f9+bDWuWbIVIoLRk2KInp7e/es3f3if/dpHw84j/ojkf1PhTxLTn3JwQ6d/GfN0y5pGHF6lBsjUYHJe9+XFtv79q1v37Gys+05oETGRmK8VprHz5kwZ2lfpWgIGoiFidB74PWf34RKOxEJs6ozueFnXna/1k1SOWI0gjiK87bjzd88vdj79F2u+6GbQljHT3/6048//niapo2NjaoaaEHY6DNmzNiyZUt10RcsWLB+/XoAM2fOnDVrVu1QU6ZMefDBB6+//voBoB3H8Ve/+tXFixdPmzbtuB+QzWZbWlrmzJnzrW99a/ny5UuXLg2zh9fHjRs3c+bM2lfK5XIcxwNmaWlp+eQnPzkQzPu7kWViUOLTEdP+zaR5S82QVu9S70h94uBZM1JoHDLr3xXGnZcU26VSBnGNKRiwMixDPKmh2PtSfcvZE+f9l4axF6ZsvFcnJQh7jTWKzNARQ4fPaJ55be+b/7ft+TuK7a+qMUq2/Y01zWfubp52dVLuFBMTHDs1Y+eM69rf9sy3DEeA9yKtc28vTPuzctkRe1b2hBxh2y/vTSpHTvGs/ECokMlkRo8efdymbDY7fvz42p7hl76+PhEJJ0VgALfffntTU1OVCgR7CpCzZMmSsWPHpmlaPUeqaB+eBCTP5/O33XbbxIkTv/SlL1VnTJJERJxzARWIqFgsHrsiaZoO6FYqlfpngVpFWdyoT14/+ZK/6hOUS30WSiAiEvIiMK5PenqT+lFx/SifplVoJICVSMhRCjYEdj5pPv2K1svuJx6WlDvVOCD2EFElKqsiSqhCiYLqJsyd+W8f3/bUVzva/k8cZZz07fjnm/JDxsnQKZp2R0opqK+YDDvnyz27njn4xlMARs64tnnmor7eLoOU1IpoXMjvfPa/tb/5vw2Tlw/kQvApEgXnXJIkx0aNVNU5l6ZpOOxryUGtWGuDHVQPae996HzkyJHbbrutOpExxhhjrbXWBiIZNBeAPUmSa6+99oYbbgi+a9VcBsiJMibH7aZsyuLrx50/8aK7yxWnrmKZQJGSqojxdRTVqa1zbNgXva/ou5BAgCo5KEGZyaj3ja1zP3HZX3vKuKRbLAMRqcnEhbpcfT4enouHgIU5gUGSdKkZfvqlD9aNmOXTxNg4Lb3zxqo7MkJMkcASUUaBCrV+7m6TH5lvmjpp/rKyLzHBIOdYbV1995Z/3Lfue5Yy+oEzYXyKXMFaG8fxsakHIrLWRlEUwgwnyk0E7Ko6EZlMxlpbV1cXBn/sscc2b94cBknT9PXXX3/22WdXr169adOmoMKwfYNJqeott9ySy+XSNMWHIiLMudbzbxHKCRwIRj2UvZFspmCTA9K+DsU3OBdbqjPegHwNT6B+Ug9D3sfZEZPnfTfRPKWpJWGBN2SM79j++K6n//Ktp//y0KafgCEmG6eRGpNKl9QNb71gmVDWUWpNvuvtZ/f/6u66qF6QgpTAZfT6xslTL14+6fP3SrbZJkRkPFITZ+Xw6ztWLyWkhFToIwkx9fT0bNq0qVKpjBkzZuTIkVWlBnzetm1bQAtjTG9v78k9UgDr1q3buHGjMebll18Ob1Uqlfvuu++uu+76wQ9+8OSTT7a1tRWLRQC5XO7cc8/94Q9/OHHixDBpMKnTTjvtrLPOeuGFFz4kS/BDJpxbN/qzSaVIBlArcEq+Mc3uXfdXe3/7d2mp05h842lzJn52mS80k9Pa3A2JVVIy3nsZNePqXPOM3kqnpYhUHNksym+uvPXQlkfTwC9/g+atK6Zc9kAltuQFHJeT7oaJ5zVNuKDjrZVq1Brz1rrvFcacXZhymSv3KiOCkUpn4+SLvUJKFTFCwmCfTcubVt6SlvayMV6U5IOGHd/DFIKOX3nllbPPPrtSqXz3u99dsmRJAOegm/b29gsvvLCjoyMAuIgcl7x475m5vb39K1/5ylNPPVXbVKlUmPmnP/3p6tWr9+zZU9tUKpWeeeaZq6+++qWXXgpmRERhqDPPPPPDMIV+jQ6b9FmYrDM9sVrAq5g4H7/93H07X/6vBhAY53oObvmp6+medtVDCd51IZTgWY23XoUoO3TqJRX1Vg0IDogyuQMv/s3+LT+JauY71PZU9qXlEy/8TjkRscLqwZlhUz7b+dZKqAgI8NtX/+dZI6bbujGSqovJeOvTPgUZMo7IiMS5IW+uvrVrzxpiFu8/lDqJU0KFk1QhVL3z40aNBtD4G2+88amnngpmFIYNdIGZe3p6enp6WlpaWltbx4wZUygUrLVB/fl8vlKp1NXV1aLRiBEjPry4M+ebpzitkFpVVvKwse/at2vzA8QEZJXKRg0Qdbz9TM+uF+paL3XJEQqMQUGqnkQ9soUxuaZJziX9RS4g7ypaP27cZ77JiD0rCxNAWqGmCc51GyKoKjhRyjWfoWQFosKGkfbualt9x9Qr/1cKFzlRZISFoJ68cZTNN72z5aG9Gx4gNiq+6tJ+RDmIAcHg46apThT0DX7E9u3bf/7znwfvtNotKNs5d8EFF3z961+fM2fOcbOdwemo/YCqA3Lczu8LFJgzyA8X8qwW5BXKsVb2tKHYRURAGVBWI+wA6T24sX7K56F6tKZJSQkG5JAptCAeDnE4mr9Vl7SceSnjKiER9sZbIWfFiEjFd1vEUAElTtIoHhuZgnPdRFaVY44P71yx/4X7xnzmlgr1gsoEQA3UU5wp7lnz1qplloxT/97JtA/dFE6SCKiNP55EN21tbSHiVBuKDqmNm2+++Z577ql1/EJg8fez7uOmPE5Sa0NERExCgAgJRKGRExEVAysqIDhNSS1Azqc1HkT/GRHyVTBE/dnFo2SCSFPx4oQrCigSQFK1IBhqlkxZAdaIIssZQwwiVXgBecSGsGfTT0bPXCT5ZngyYpTLpB4mW+zYlZb3sY3g9LjVFURQESJWvI/6CYuPSiqVyrFJB+fcpZdees899wSoCAoLRnDgwIFyuRy6jRo16uR1U7Xqr6+vr6urC3gTsCQwzeO9FkArQdJjwBVyRMQw7CQuNMNkVRIlNcreCGCBJN8wUmtyEApSCAkpkKZHIL3EBfRvViWy5SO7Ke0Be/axsEAZlACGYQnqlTwqFOX6OrZ5rQCGlIhITQWpbb3gVi2MokqRDMQYVhLOULl72MyFR/a9fOA3f0sU9lWwRkBDUV1/ilJV+qvxVE8lmf3RmcKJ9Ld48eJq0Cmwzq1bt37ta1/buHFjCFQMHTp0w4YNw4YNG3BGVL2b2poa51wcx+edd96OHTuiKApR7fr6+i9+8YshUn68z3BJ19u5iVadsmSInPe9dc2tjWPP6961KoqyKkKc9WnJ5kYOHT/XpWXiGoNWFpOoQ9K9v1J6J6pvdJqSsnXgXK5j97q2VX9h4wIUEFYyxE40ldQDZGymvy7SR4oUEMAQw6cyfvaNw2dcXSyV2JBRAiRlYgWIy6mbOG9J377fHml/xZqcl8TCeOOsxqmvFEZ/avSMf89DW9C1b//Gv+/e94rhjJKT96ok4o9Y8bWwHHITU6ZMqY0qEtG99977/PPP9/T0FIvF3t7e3t7eKIpOdPoEp+Pd8B+RiNx5553nnntuiH2ddtppjz322Pjx46uhz4GwAHTsfYVVsqklSpTUs0k5av3c0vrh05K0nPrEpWWTHXLG5+6lxkniy7XrJgR4ImJXOVTatT5DBfIEwBtOk57Rn/jXo6YvdEm3S7ud7/TukEu6JC2O+sQVE85Z5F0XfBG+SNoF4wCChfi0afT8sRfenhY1EiLSCsMTsQqFnJlTF42Y/IV7bGaoallZHScK8r4y4rTLp1/zsyFnXV8Yf1HDrK+cfs3Phk37opeKUUv4/xgValMJtTJjxowqYwCwbNmyxsbGamZ8gLz22muVSiWO49qg5IQJE9asWROqLKdPn15fXx9c0BPVrXTufFa63vR1owUllrxVh9RnGmZP/fN/6nr96WJHWzY/pHHq5+PhZ5aTPkM1NQsEZR+S2woc2Pj3zTOuVIqMBE8/KhmedMkPhky+pOONlZXuA8RRtn7C0KnzslMuyhkLyux65X9EnEuNM14YkfcVWzd28hfuSkxeJAGLFWFiVg9YVQcibwTlJN8y67S5d257+ibLLBqRppQZMn7uUkfNKHYwkRdFtr71/Du73lrr0k59LyJp/wVPhxBc2rVrV2tra9j0wc/8xje+0dTUtHbt2rq6ugULFsydO9c5d1w7iKKora1t7dq18+fPr9pKNTf2qU99qurCnMQDYrZJce++Vx8YP//ennKZkSixWBU54uORzef8h2EQgLSivlSy7IHodw5eVZCKwrDt2v/yvt88OOGsm3tLhwyTY0Al9dQ8+Yoh065weiSSDEzWw6dJb1n8uLlLvUv3vPo/jUYKeOPE2WkX3YXhZ1DxiOGMCrxmrU3a/vFrIz715czki22xm2wqlkqVtOmsRS37Nxzc+BBHxqfS2DTdDhmTpod8bLyyUXK+J9M4uq7l9O7dLxIZPZnH8S+NCqr64x//eP78+UmSBIQIClu0aNGiRYuqiqyGIo5bULNs2bL58+eHE6dqDdUkVtUyTvIRhs3bv36wefS5+elXlovtrDGDvHXsve8rqRLAxKlSxCYSX7O9FCTmqCuhzHbPmrsb6ibkZ1yR9HWxg0QmiRNKUk2i1LJq4qQ38nFElJhyXzk75fP3J+V9B7f8zJqMc5UJn1kybNqCYm+fMSHY5bK5IXvW3n9o54qkuG/6mLMqNm+9FwYR+3Jl0rw7ew9sLB38NYhAiUBI4kgptZ4k+MAKbxShROrD4wohL1UrIcN03DDlgJ7HVjsG0H7kkUcefvjhOI5DdULoXC6Xy+VyqVQC0NnZuXr1au99tbU6WtD9mjVrvvnNbzJzcEkCRQh9Aj8wxmzevDnUUtR++VFtqiqRS3+78j91v/54PtdkTORV2HtoCapMnuCVYpuNk56DomVSh/BfHFQAJVIIq6q48sZ//ovDLy6PTMT5RhZwSh4ESo33UGfEKNSTt7Yhlyu8s+nR7r2vGhM7Xxk68ZLx5/7HSrHIUIHz3nOuobdt5e4X7+Mo7nln/d4X7s9msqmm5AERdWVvh5xx0d1kC0ZR7N6aHn6Dso2JpOS9ejXZQtqxs3hwszmF/PX7M4V8Pm+tzWazIQUV8o3HNYXGxsaQwbLWhuRTfX39iWISixYtuvPOOw8fPhzGjKIom81ms9lcLrdr164rrrji1Vdfrc4YZs/n87WYsXz58ssvv3zjxo0hcxZ6hl96enruuuuua665JnxStbVQKBxlD6SqyuTSQ9v+6ctvPn1rpactm8nZzGibHW5zjSY7ggv1lrX9pXv2rr0/3zCKskNMrsnkmky+yWabwMYojJKSEJhdz/bnbnv90au6t/8DfE8+rotzDSY/1ObrM5nmbK4hqstlKNZ31u14+satK6533W+Tl8LQ2dMWLNfMKMoNNYV6my1kCsNNz75tq2+B9kHUcLx7wwPFHSuzjeNMriGTrTd1TWBTmHTJ1C98T2zG9/W+9cztVN6TKQwtmKa4rplL+3c+s9SnHUzvHXF6HwVtANavX//EE0+kaVrF4c7OziRJju2/YsWKbdu2VWNK1eTTMfWlGjj/d77znQcffPCiiy6aNWtWyHjt379/3bp1K1eu7OzsnDRp0hNPPBFGC7rfsGFDdbSADStWrPjFL34xd+7c8847r7W1NZfLHT58+LXXXlu1atXOnTtHjhz56KOPVo+JUMUUkmeqqmRJJKbIc7rv1399cPMjQ8Z9pjDy7KhhFLGVpFTq2Nb19gvFgxsbRp5z6Ld/55KEiBTKHKF3H3wqAOCgJPBq2Kjp2fPL7j2/zDVObxx5Rn7YVK4bjShLkkqlp69zV9+BDT3vbBTpYzZKkddkyMRZnbvXp31r2LBSCpEobji48Sfl7h2GIvGpkiV125+5bUK5S8UrRVAPaCdJbOPCkEm9HVs73l6z6aHLm2cvyNS3+iN73tn4D32dmzUTIZUPs1D+RLTr5E34wDfvTvFS3slHOPkXMhliskxgy9aaE1w0jjhz3LyPrbkox2SYIiaynDmRz/JusNXE6C+lt3yCW3hMFpYtMmBLbE50o404Q2ws5QYEn4mNoRzTe4du6f3elz1RBeyJVr+ao3rPm7UDqk4CWgQ0Opb/H3fS2hu9tT2DB1E7eECX6iAMVjIw3ngSKDGr8rtli8xKSgKhhL3F0dss1atTQp5UNVS6Q8KtFQJCyAhEDFKokrIagoBVhBVCYSRVgMAW5EkVIAJrKIZQEUDJWiQCeDUgskYhBkigRmEFjgikChEhQwQioyoMgqojZbFK5T+qq4v4w96EYgJzuPnC9C6LIiaE/6a60469bk/g0ERHb9lX85O/s8PBFBgaEYG5/60BO3PgFNT/7yi94/77VUfZXv/0XL14BQPU1NyBBhU8KIMyKIMyKIMyKIMyKIMyKIMyKIMyKH9I+X+668/Cp0MeOAAAAABJRU5ErkJggg==';
+const fdxHead = right => `<div class="fdx-h"><img class="fdx-logo" src="${FDX_LOGO}" alt="Fraudex"><b>Проверка</b>${right ? `<span class="muted small">${right}</span>` : ''}</div>`;
+// Короткий результат: «найден в базе» или «чисто», кнопка «Подробнее» и подпись про скидку
+function fdxResult(j, nick) {
+  const who = nick ? `<span class="muted small">@${esc(nick)}</span>` : '';
+  return who + (j.found
+    ? `<div class="bl-warn"><div class="bl-ic">${BLI.alert}</div><div><b>Найден в базе Fraudex</b><span>${j.n} ${plural(j.n, 'жалоба', 'жалобы', 'жалоб')}${j.last ? ` · последняя ${fmtDay(dayKey(j.last))}` : ''}</span></div></div>`
+    : `<div class="bl-ok"><span class="bl-ok-ic">${BLI.check}</span><span>Чисто в базе Fraudex</span></div>`)
+    + (j.url ? `<button class="btn" data-fxopen="${esc(j.url)}">Подробнее в Fraudex ›</button>` : '');
+}
+// Окно сделки: ник контрагента проверяется сам, пока вы его вписываете (только PRO, только биржи из списка Fraudex)
+let fdxDealT, fdxDealKey = '';
+function fdxDealRender() {
+  const box = $('fdxDeal'); if (!box) return;
+  const d = S.draft, tri = d.mode === 'tri';
+  const names = [...new Set([d.cp, ...(tri ? (d.triParts ? d.sellers.map(x => x.cp) : [d.cp2]) : [])].map(x => (x || '').trim().replace(/^@+/, '')).filter(x => x.length >= 2))].slice(0, 3);
+  if (!FDX_ON || !S.settings.pro || !names.length) { box.hidden = true; box.innerHTML = ''; fdxDealKey = ''; clearTimeout(fdxDealT); return; }
+  box.hidden = false;
+  const ex = String(d.ex || '').toLowerCase();
+  if (!fxEx(ex)) { fdxDealKey = ''; box.innerHTML = `<div class="fdx-box">${fdxHead('')}<span class="muted small">Биржа ${esc(d.ex)} во Fraudex пока не поддерживается</span></div>`; return; }
+  const key = ex + '|' + names.join('|');
+  if (key === fdxDealKey) return;
+  fdxDealKey = key; clearTimeout(fdxDealT);
+  box.innerHTML = `<div class="fdx-box">${fdxHead(esc(d.ex))}<div class="sk" style="height:56px;border-radius:12px"></div></div>`;
+  fdxDealT = setTimeout(async () => {
+    let html = '';
+    for (const n of names) {
+      try { html += fdxResult(await fdxAsk(ex, n), names.length > 1 ? n : ''); }
+      catch (e) { html += `<div class="note-box bad">${esc(e.message)}</div>`; }
+    }
+    if (fdxDealKey === key && $('fdxDeal')) $('fdxDeal').innerHTML = `<div class="fdx-box">${fdxHead(esc(d.ex))}${html}<span class="muted small">${FDX_SALE}</span></div>`;
+  }, 900);
+}
+// Карточка контрагента: проверка по выбранной бирже (по умолчанию — биржа его последней сделки)
+let cpFxEx = '';
+function cpFdxHtml(name) {
+  if (!FDX_ON || !S.settings.pro) return '';
+  const names = [...new Set([...cpDeals(name).map(x => x.t).sort((a, b) => +new Date(b.ts) - +new Date(a.ts)).map(t => t.ex), ...S.settings.exchanges])].filter(x => fxEx(String(x).toLowerCase()));
+  if (!names.length) return '';
+  cpFxEx = names[0];
+  return `<div class="fdx-box">${fdxHead('')}<div class="chips" style="flex-wrap:wrap">${names.map((x, i) => `<button class="chip ${i ? '' : 'on'}" data-cpfx="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+    <button class="btn bl-btn" data-cpfxgo="${esc(name)}">${BLI.shield}Проверить во Fraudex</button><div id="cpFdxRes" style="display:flex;flex-direction:column;gap:10px"></div></div>`;
+}
+document.addEventListener('click', async e => {
+  const x = e.target.closest('[data-cpfx]'), g = e.target.closest('[data-cpfxgo]');
+  if (x) { cpFxEx = x.dataset.cpfx; x.parentElement.querySelectorAll('[data-cpfx]').forEach(b => b.classList.toggle('on', b === x)); const r = $('cpFdxRes'); if (r) r.innerHTML = ''; return; }
+  if (!g) return;
+  const r = $('cpFdxRes'), nick = g.dataset.cpfxgo.trim().replace(/^@+/, ''); if (!r) return;
+  r.innerHTML = '<div class="sk" style="height:56px;border-radius:12px"></div>';
+  try { r.innerHTML = fdxResult(await fdxAsk(String(cpFxEx).toLowerCase(), nick), '') + `<span class="muted small">${FDX_SALE}</span>`; }
+  catch (er) { r.innerHTML = `<div class="note-box bad">${esc(er.message)}</div>`; }
+});
 document.addEventListener('click', e => {
   const k = e.target.closest('[data-fxk]'), x = e.target.closest('[data-fxx]'), o = e.target.closest('[data-fxopen]');
   if (k) { if (k.dataset.fxk !== fxK) { fxK = k.dataset.fxk; fxRender(); } return; }
@@ -2596,8 +2663,8 @@ function blReportSheet(nick = '') {
     ${FDX_ON ? `<b style="font-size:14px">Биржа <span class="muted" style="font-weight:500">· по желанию</span></b>
     <div class="chips" id="brEx" style="flex-wrap:wrap">${BR_EX.map(([k, l]) => `<button class="chip" data-brx="${k}">${l}</button>`).join('')}</div>
     <div id="brIds" style="display:flex;flex-direction:column;gap:10px"></div>
-    <div class="inp text"><input id="brReq" type="text" inputmode="tel" placeholder="Карта или телефон мошенника · по желанию" maxlength="24" aria-label="Карта или телефон мошенника"></div>
-    <span class="muted small" style="margin-top:-4px">С UID и маской профиля, картой или телефоном жалоба после проверки попадёт и в базу Fraudex</span>` : ''}
+    <div class="inp text"><input id="brReq" type="text" placeholder="Карта, телефон или @telegram · по желанию" maxlength="40" aria-label="Карта, телефон или Telegram мошенника"></div>
+    <span class="muted small" style="margin-top:-4px">Если выбрана биржа, жалоба после проверки попадёт и в базу Fraudex. Можно добавить карту, телефон или Telegram</span>` : ''}
     <b style="font-size:14px">Что случилось</b>
     <div class="chips" id="brKind" style="flex-wrap:wrap">${Object.entries(BL_KINDS).map(([k, l]) => `<button class="chip ${k === kind ? 'on' : ''}" data-brk="${k}">${l}</button>`).join('')}<button class="chip" data-brk="other">Другое…</button></div>
     <div class="inp text" id="brOtherW" hidden><input id="brOther" type="text" placeholder="Коротко: что сделал" maxlength="60" aria-label="Своё нарушение"></div>
@@ -2631,7 +2698,7 @@ function blReportSheet(nick = '') {
     if (!shots.length) return toast('Приложите хотя бы один скрин');
     const uid = ($('brUid')?.value || '').replace(/\s/g, ''), mask = fxMask($('brMask')?.value), req = ($('brReq')?.value || '').trim();
     if (uid && !/^\d{1,19}$/.test(uid)) return toast('UID — только цифры');
-    if (req && !/^\+?[\d\s()-]{10,24}$/.test(req)) return toast('Карта — 16 или 19 цифр, телефон — с кодом страны');
+    if (req && !/^(\+?[\d\s()-]{10,24}|@[A-Za-z][A-Za-z0-9_]{4,31}|tg:\d{5,19})$/i.test(req)) return toast('Карта — 16 или 19 цифр, телефон — с кодом страны, Telegram — @username');
     busy = true; $('brGo').disabled = true; $('brGo').textContent = 'Отправляем…';
     try {
       await blCall('report', { nick: n, kind, kind_text: $('brOther').value, note: $('brNote').value, images: shots, exchange: ex, uid, mask, req });
@@ -2666,7 +2733,7 @@ document.addEventListener('click', e => {
 
 /* ================= ПОДСКАЗКИ ================= */
 const INFO = {
-  fdx: ['Fraudex', 'Fraudex — отдельная большая база мошенников, наш партнёр. Там собраны жалобы по P2P-биржам, номерам карт, телефонам и Telegram-аккаунтам.\n\nВпишите карту или телефон, на которые просят перевести деньги, или Telegram контрагента — и сразу увидите, есть ли на него жалобы.\n\nТексты жалоб открываются в боте Fraudex — кнопкой под результатом.'],
+  fdx: ['Fraudex', 'Fraudex — отдельная большая база мошенников, наш партнёр. Там собраны жалобы по P2P-биржам, номерам карт, телефонам и Telegram-аккаунтам.\n\nВыберите биржу и впишите ник контрагента (ник сверяется точно, с учётом регистра), либо карту или телефон, на которые просят перевести деньги, либо его Telegram — и сразу увидите, есть ли на него жалобы.\n\nТексты жалоб открываются в боте Fraudex — кнопкой под результатом. Для пользователей P2Pro там скидка: 30% на первую покупку и 15% постоянная.'],
   goal: ['Сегодня и цель', 'Прибыль за сегодня по всем сохранённым сделкам. Цель на день задаётся в Профиле, полоска показывает, сколько осталось до цели.\n\nЕсли сделки в разных валютах — например, часть в рублях, часть в тенге — они пересчитываются в валюту, выбранную в калькуляторе, по текущему биржевому курсу USDT. Поэтому перед суммой стоит «≈», а справа видно, из чего она сложилась: «632 ₽ + 1 820 ₸».\n\nЦель тоже показывается в выбранной валюте. Сами сделки не меняются — в истории каждая остаётся в своей валюте.'],
   mode: ['Сделка или круг', '«Сделка» — купил и продал весь объём по одному курсу.\n\n«Круг» — купил USDT одним объёмом, а продаёшь частями по разным курсам. Пример: купил 1 000 USDT по 93 ₽, продал 600 по 94 и 400 по 94,5. Прибыль 1 200 ₽. Приложение покажет, сколько USDT ещё осталось.'],
   fees: ['Комиссии', 'Комиссия биржи — что берёт P2P-площадка за сделку: процент от суммы продажи или фиксированная сумма. Подставляется сама при выборе биржи, а настраивается в Профиле → Комиссии бирж.\n\nКомиссия вывода — плата за перевод USDT на другую биржу, обычно около 1 USDT в сети TRC20. Если покупаете и продаёте на одной бирже, нажмите «Без вывода».'],
