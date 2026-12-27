@@ -102,6 +102,7 @@ async function stTake<T>(key: string): Promise<T | null> {   // забрать �
 const adminBtn = (text: string, callback_data: string, style?: Btn['style']): Btn => ({ text, callback_data, ...(style ? { style } : {}) });
 const MENU = () => kb([
   [adminBtn('🏷 Акции PRO', 'ca', 'primary')],
+  [adminBtn('🎁 Реферальная программа','rf')],
   [adminBtn('👥 Пользователи', 'am:users'), adminBtn('📊 Статистика', 'st')],
   [adminBtn('🎟 Промокоды', 'pl'), adminBtn('📣 Продвижение', 'am:marketing')],
   [adminBtn('🛡 Безопасность', 'am:security'), adminBtn('⚙️ Настройки', 'am:settings')],
@@ -1177,6 +1178,193 @@ async function campaignInput(chatId:number,text:string,key:string,version?:strin
   }catch(e){return show(chatId,null,'⚠️ '+esc(String((e as Error)?.message??e))+'\n\n'+(CA_HINTS[key]??''),kb([[adminBtn('Отмена','ca')]]));}
 }
 
+/* ---------- Личная реферальная программа (отдельно от партнёров каналов) ---------- */
+type RFConfig={enabled:boolean;pro_days:number;pct:number;updated_at:string};
+type RFStats={invited:number;verified:number;registered:number;days:number;payers:number;rub:number;stars:number;held_rub:number;held_stars:number;paid_rub:number;paid_stars:number};
+const RF_ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const rfLink=(code:string)=>'https://t.me/P2ProAppBot?start=r_'+code;
+const rfRub=(v:number)=>Number(v).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
+const rfStars=(v:number)=>Number(v).toLocaleString('ru-RU')+' ⭐';
+async function rfConfig():Promise<RFConfig|null>{
+  const {data,error}=await admin.from('referral_config').select('enabled,pro_days,pct,updated_at').eq('singleton',true).maybeSingle();
+  if(error) {console.error('referral config',error.code);return null;}
+  return data as RFConfig|null;
+}
+async function rfEnabled(tgId:number){
+  const c=await rfConfig(); if(!c) return false; if(c.enabled) return true;
+  const {data}=await admin.from('referral_links').select('tg_id').eq('tg_id',tgId).maybeSingle();return !!data;
+}
+async function rfRpc<T>(name:string,args:Record<string,unknown>={}):Promise<T>{
+  const {data,error}=await admin.rpc(name,args);
+  if(error)throw new Error(error.message||'Ошибка сервера');
+  return data as T;
+}
+async function rfReconcile(){
+  await rfRpc('referral_reconcile').catch(e=>console.error('referral reconcile',String(e)));
+}
+async function rfHash(code:string,salt:string){
+  const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(salt+':'+code));
+  return Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
+}
+function rfCaptchaSvg(code:string){
+  const rand=(n:number)=>crypto.getRandomValues(new Uint32Array(1))[0]%n;
+  let dots='',letters='',lines='';
+  for(let i=0;i<190;i++) dots+=`<circle cx="${rand(540)}" cy="${rand(180)}" r="${1+rand(3)}" fill="${i%2?'#F2B54B':'#778392'}" opacity=".23"/>`;
+  for(let i=0;i<code.length;i++){const x=50+78*i+rand(10),y=112+rand(29)-14,angle=rand(35)-17;
+    letters+=`<text x="${x}" y="${y}" text-anchor="middle" transform="rotate(${angle} ${x} ${y})" font-family="JetBrains Mono" font-weight="600" font-size="75" fill="${i%2?'#F2B54B':'#E3E9F0'}">${code[i]}</text>`;}
+  for(let i=0;i<6;i++)lines+=`<path d="M0 ${20+rand(140)} Q270 ${rand(180)} 540 ${20+rand(140)}" stroke="${i%2?'#E4AB45':'#798393'}" stroke-width="2.5" opacity=".64" fill="none"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="540" height="180" viewBox="0 0 540 180"><rect width="540" height="180" rx="14" fill="#141921"/>${dots}${letters}${lines}</svg>`;
+}
+async function rfSendCaptcha(tgId:number,linkCode:string,answer:string){
+  const r=await renderer();
+  const png=new r.Resvg(rfCaptchaSvg(answer),{font:{fontBuffers:r.fonts,defaultFontFamily:'JetBrains Mono',loadSystemFonts:false}}).render().asPng();
+  const fd=new FormData();
+  fd.append('chat_id',String(tgId));
+  fd.append('photo',new Blob([png],{type:'image/png'}),'P2Pro-verification.png');
+  fd.append('caption','🛡 Подтвердите, что вы человек.\n\nВведите 6 символов с картинки одним сообщением. Регистр букв не важен. Код действует 10 минут, 5 попыток.');
+  fd.append('reply_markup',JSON.stringify(kb([[{text:'🔄 Новая капча',callback_data:'rfc:'+linkCode}]])));
+  const out=await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`,{method:'POST',body:fd,signal:AbortSignal.timeout(15000)}).then(r=>r.json()).catch(()=>null);
+  if(!out?.ok)throw new Error('captcha photo');
+}
+async function rfStart(tgId:number,linkCode:string):Promise<boolean>{
+  if(!Number.isSafeInteger(tgId)||tgId<=0||!(/^[a-f0-9]{32}$/).test(linkCode))return false;
+  const ans=Array.from(crypto.getRandomValues(new Uint8Array(6)),v=>RF_ALPHABET[v%RF_ALPHABET.length]).join('');
+  const salt=crypto.randomUUID().replace(/-/g,'');
+  const hash=await rfHash(ans,salt);
+  let result:string;
+  try{result=await rfRpc<string>('referral_begin',{p_tg:tgId,p_code:linkCode,p_hash:hash,p_salt:salt});}
+  catch(e){console.error('referral begin',e);return false;}
+  if(result==='ignored'||result==='verified'||result==='first_link')return false;
+  if(result==='challenge'){
+    try{await rfSendCaptcha(tgId,linkCode,ans);}
+    catch(e){console.error('referral captcha upload',e);await tg('sendMessage',{chat_id:tgId,text:'Не удалось загрузить проверку. Через 30 секунд попробуйте снова.',reply_markup:kb([[{text:'🔄 Повторить',callback_data:'rfc:'+linkCode}]])});}
+  } else {
+    const txt=result==='limited'?'Лимит попыток исчерпан. Повторите проверку позже (до одного часа).':result==='recent'?'Капча уже отправлена. Введите код с последней картинки.':'Срок приглашения истёк. Можно пользоваться P2Pro без бонуса.';
+    await send(tgId,txt,result==='expired');
+  }
+  return true;
+}
+async function rfAnswer(msg:Msg):Promise<boolean>{
+  if(!msg.from||msg.chat.id!==msg.from.id||!msg.text||msg.text.startsWith('/'))return false;
+  const tgId=msg.from.id,code=msg.text.replace(/\s/g,'').toUpperCase();
+  if(!/^[A-Z2-9]{6}$/.test(code))return false;
+  const {data,error}=await admin.from('referral_invites').select('challenge_salt,verified_at').eq('referee_tg',tgId).maybeSingle();
+  if(error||!data?.challenge_salt||data.verified_at)return false;
+  const result=await rfRpc<string>('referral_verify',{p_tg:tgId,p_hash:await rfHash(code,data.challenge_salt),p_salt:data.challenge_salt});
+  if(result==='ok'){
+    await send(tgId,'✅ Проверка пройдена. Откройте P2Pro и зарегистрируйтесь, чтобы приглашение засчиталось.',false);
+    if(SUB_GATE&&!await isSubscribed(tgId))await subPrompt(tgId,msg.from.first_name??'');
+    else await sendWelcome(tgId,tgId,msg.from.first_name??'');
+    background(rfReconcile());
+  }else if(result==='wrong')await send(tgId,'⛔ Код неверный. Попробуйте ещё раз.',false);
+  else if(result==='limited')await send(tgId,'Лимит попыток исчерпан. Вернитесь к ссылке приглашения позже.',false);
+  else if(result==='expired')await send(tgId,'Код устарел. Нажмите «Новая капча» под изображением.',false);
+  else return false;
+  return true;
+}
+async function rfCabinet(tgId:number,mid:number|undefined){
+  const c=await rfConfig();
+  const present=(text:string,rows:Btn[][])=>menuScreen(tgId,mid,text,rows);
+  if(!c)return present('Реферальная программа пока недоступна.',[]);
+  const code=await rfRpc<string|null>('referral_link',{p_tg:tgId});
+  if(!code)return present(c.enabled?'Сначала откройте приложение и создайте аккаунт, чтобы получить свою ссылку.':'Реферальная программа пока выключена.',c.enabled?[[appBtn()]]:[]);
+  await rfReconcile();
+  const s=await rfRpc<RFStats>('referral_stats',{p_tg:tgId});
+  const readyR=Number(s.rub)-Number(s.held_rub)-Number(s.paid_rub),readyS=Number(s.stars)-Number(s.held_stars)-Number(s.paid_stars);
+  const link=rfLink(code);
+  const rules=c.enabled?`За каждого нового друга, который пройдёт проверку и зарегистрируется, начислим <b>${c.pro_days} дн. PRO</b>. Также <b>${c.pct}%</b> от его оплаченных подписок. Комиссия считается от цены подписки без комиссии платёжки, Stars округляются вниз. Условия фиксируются при первом переходе.`:'Новые приглашения приостановлены. Ранее принятые приглашения и заработанные бонусы сохраняются.';
+  return present(`🎁 <b>Приглашайте друзей в P2Pro</b>\n\n${rules}\n\n<b>Ваша ссылка</b>\n<code>${link}</code>\n\n<b>Моя статистика</b>\nПерешли: ${s.invited} · проверены: ${s.verified}\nЗарегистрировались: ${s.registered} · оплатили: ${s.payers}\nПолучено PRO: <b>+${s.days} дн.</b>\n\nНачислено: <b>${rfRub(s.rub)} · ${rfStars(s.stars)}</b>\nОжидает 7 дней: ${rfRub(s.held_rub)} · ${rfStars(s.held_stars)}\nВыплачено: ${rfRub(s.paid_rub)} · ${rfStars(s.paid_stars)}\nК выплате: <b>${rfRub(Math.max(0,readyR))} · ${rfStars(Math.max(0,readyS))}</b>${readyR<0||readyS<0?'\nУчтена корректировка после возврата платежа.':''}\n\nВыплаты вручную через поддержку. Возвраты не участвуют в вознаграждении.`,
+    [[{text:'📤 Поделиться ссылкой',url:'https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent('P2Pro — калькулятор и дневник P2P-сделок') ,style:'primary'}],[{text:'🔄 Обновить',callback_data:'my:ref'},{text:'💬 Выплаты',url:SUPPORT}]]);
+}
+async function rfAdminView(chat:number,mid:number|null){
+  const c=await rfConfig();
+  if(!c)return show(chat,mid,'Реферальная система пока недоступна.',toMenu());
+  await rfReconcile();
+  const [l,i,v,r,p,q]=await Promise.all([
+    admin.from('referral_links').select('tg_id',{count:'exact',head:true}),
+    admin.from('referral_invites').select('referee_tg',{count:'exact',head:true}),
+    admin.from('referral_invites').select('referee_tg',{count:'exact',head:true}).not('verified_at','is',null),
+    admin.from('referral_invites').select('referee_tg',{count:'exact',head:true}).not('registered_at','is',null),
+    rowsAll<{currency:string;commission:number;reversed_at:string|null}>('referral_commissions','currency,commission,reversed_at','payment_id'),
+    rowsAll<{currency:string;amount:number}>('referral_payouts','currency,amount','request_id')
+  ]);
+  if([l,i,v,r].some(x=>x.error))throw new Error('Не удалось получить статистику');
+  const sum=(arr:{currency:string;commission?:number;amount?:number;reversed_at?:string|null}[],cur:string)=>arr.filter(x=>x.currency===cur&&!x.reversed_at).reduce((a,x)=>a+Number(x.commission??x.amount??0),0);
+  return show(chat,mid,`🎁 <b>Реферальная программа</b>\n\nСтатус: <b>${c.enabled?'🟢 Включена':'⚪ Выключена'}</b>\nБонус: <b>${c.pro_days} дней PRO</b> за нового зарегистрированного друга\nКомиссия: <b>${c.pct}%</b> от оплат друга\nКапча обязательна · ожидание выплаты 7 дней\n\nСсылок: ${l.count??0}\nПереходов: ${i.count??0}\nПроверены: ${v.count??0}\nРегистраций: ${r.count??0}\nНачислено: ${rfRub(sum(p,'rub'))} · ${rfStars(sum(p,'stars'))}\nВыплачено: ${rfRub(sum(q,'rub'))} · ${rfStars(sum(q,'stars'))}\n\nИзменения применяются к новым приглашениям. Старая партнёрка отдельно; деньги не переводятся автоматически.`,kb([
+    [adminBtn('✏️ Бонус и процент','rf:cfg','primary')],
+    [adminBtn('👥 Рефереры','rf:list:0'),adminBtn('🔎 Поиск по Telegram ID','rf:find')],
+    [adminBtn('💸 Учесть ручную выплату','rf:payout')],
+    [adminBtn(c.enabled?'⏸ Выключить':'▶️ Включить программу','rf:toggle',c.enabled?'danger':'success')],
+    [adminBtn('🔄 Обновить','rf'),adminBtn('‹ Меню','m')]
+  ]));
+}
+async function rfAdminPerson(chat:number,mid:number|null,id:number){
+  const {data}=await admin.from('referral_links').select('tg_id').eq('tg_id',id).maybeSingle();
+  if(!data)return show(chat,mid,'Реферер не найден.',kb([[adminBtn('‹ Назад','rf')]]));
+  await rfReconcile();const s=await rfRpc<RFStats>('referral_stats',{p_tg:id});
+  return show(chat,mid,`👤 <b>Реферер ${id}</b>\n\nПереходов: ${s.invited} · проверены: ${s.verified}\nРегистрации: ${s.registered} · оплатили: ${s.payers}\nНачислено дней PRO: ${s.days}\nНачислено: ${rfRub(s.rub)} / ${rfStars(s.stars)}\nОжидает: ${rfRub(s.held_rub)} / ${rfStars(s.held_stars)}\nВыплачено: ${rfRub(s.paid_rub)} / ${rfStars(s.paid_stars)}\nК выплате: <b>${rfRub(Math.max(0,s.rub-s.held_rub-s.paid_rub))} / ${rfStars(Math.max(0,s.stars-s.held_stars-s.paid_stars))}</b>`,kb([[adminBtn('💸 Учесть выплату','rf:payout')],[adminBtn('‹ Назад','rf')]]));
+}
+async function rfAdminCallback(chat:number,mid:number|null,a:string,b:string){
+  if(chat!==ADMIN_ID)throw new Error('Только владелец');
+  if(a!=='yes')await stSet('rf_confirm',null);
+  const c=await rfConfig();if(!c)throw new Error('Недоступно');
+  if(a==='cfg'||a==='find'||a==='payout'){
+    await stSet('await',{kind:'rf',key:a,version:c.updated_at,at:Date.now()});
+    const text=a==='cfg'?'Пришлите два числа: дни PRO (0–30) и процент (0–50). Например <code>3 10</code>.':a==='find'?'Пришлите числовой Telegram ID реферера.':'Только после фактически выполненной ручной выплаты. Пришлите <code>TelegramID сумма rub</code> или <code>TelegramID сумма stars</code>. Например <code>123456789 50 rub</code>.';
+    return show(chat,mid,text,kb([[adminBtn('Отмена','rf')]]));
+  }
+  if(a==='list'){
+    const page=Math.max(0,Math.min(1000,Math.floor(Number(b)||0)));
+    const {data,error}=await admin.from('referral_links').select('tg_id').order('tg_id').range(page*10,page*10+10);
+    if(error)throw new Error('Ошибка списка');
+    const arr=(data??[]).slice(0,10),rows:Btn[][]=[];
+    for(const x of arr){const s=await rfRpc<RFStats>('referral_stats',{p_tg:x.tg_id});rows.push([adminBtn(`${x.tg_id} · ${s.registered} рег. · ${rfRub(s.rub)}`,'rf:who:'+x.tg_id)]);}
+    const nav:Btn[]=[];if(page>0)nav.push(adminBtn('‹','rf:list:'+(page-1)));if((data??[]).length>10)nav.push(adminBtn('›','rf:list:'+(page+1)));if(nav.length)rows.push(nav);
+    rows.push([adminBtn('‹ Назад','rf')]);return show(chat,mid,'<b>Рефереры</b>\n\n'+(arr.length?'Выберите аккаунт.':'Пока нет рефереров.'),kb(rows));
+  }
+  if(a==='who'&&/^\d{1,15}$/.test(b))return rfAdminPerson(chat,mid,Number(b));
+  if(a==='toggle'){
+    const nonce=crypto.randomUUID().slice(0,8);
+    await stSet('rf_confirm',{kind:'toggle',nonce,version:c.updated_at,enabled:!c.enabled,exp:Date.now()+5*60000});
+    return show(chat,mid,`<b>${c.enabled?'Выключить':'Включить'} реферальную программу?</b>\n\n${c.enabled?'Новые приглашения больше не принимаются; уже заработанное сохраняется.':`Начисления: ${c.pro_days} дн. PRO и ${c.pct}% от оплат, все новые приглашения с капчей.`}`,kb([[adminBtn('Подтвердить','rf:yes:'+nonce,c.enabled?'danger':'success')],[adminBtn('Отмена','rf')]]));
+  }
+  if(a==='yes'){
+    const v=await stTake<{kind:string;nonce:string;version?:string;enabled?:boolean;tg?:number;amount?:number;currency?:string;request?:string;exp:number}>('rf_confirm');
+    if(!v||v.nonce!==b||Date.now()>v.exp)throw new Error('Подтверждение устарело');
+    if(v.kind==='toggle'){
+      const {data,error}=await admin.from('referral_config').update({enabled:v.enabled,updated_at:new Date().toISOString()}).eq('singleton',true).eq('updated_at',v.version).select('singleton').maybeSingle();
+      if(error||!data)throw new Error('Настройки изменились, откройте меню снова');
+    }else if(v.kind==='payout'){
+      await rfReconcile();await rfRpc('referral_record_payout',{p_tg:v.tg,p_currency:v.currency,p_amount:v.amount,p_request:v.request});
+    }else throw new Error('Неизвестное действие');
+  }
+  return rfAdminView(chat,mid);
+}
+async function rfAdminInput(chat:number,text:string,key:string,version?:string){
+  if(chat!==ADMIN_ID)throw new Error('Только владелец');
+  const parts=text.trim().split(/\s+/);
+  if(key==='cfg'){
+    const d=Number(parts[0]),p=Number(parts[1]?.replace(',','.').replace(/%$/,''));
+    if(parts.length!==2||!Number.isInteger(d)||d<0||d>30||!Number.isFinite(p)||p<0||p>50||Math.abs(p*100-Math.round(p*100))>1e-7)return show(chat,null,'Введите дни (0–30) и процент (0–50), например <code>3 10</code>.',kb([[adminBtn('Отмена','rf')]]));
+    const {data,error}=await admin.from('referral_config').update({pro_days:d,pct:p,updated_at:new Date().toISOString()}).eq('singleton',true).eq('updated_at',version).select('singleton').maybeSingle();
+    if(error||!data)throw new Error('Настройки изменились, откройте меню снова');
+    await stSet('await',null);return rfAdminView(chat,null);
+  }
+  if(key==='find'){
+    if(parts.length!==1||!/^\d{1,15}$/.test(parts[0]))return show(chat,null,'Введите числовой Telegram ID.',kb([[adminBtn('Отмена','rf')]]));
+    await stSet('await',null);return rfAdminPerson(chat,null,Number(parts[0]));
+  }
+  if(key==='payout'){
+    const tgId=Number(parts[0]),amount=Number(parts[1]?.replace(',','.')),currency=parts[2]?.toLowerCase();
+    if(parts.length!==3||!Number.isSafeInteger(tgId)||tgId<=0||!Number.isFinite(amount)||amount<=0||amount>1e9||Math.abs(amount*100-Math.round(amount*100))>1e-7||!['rub','stars'].includes(currency)||currency==='stars'&&!Number.isInteger(amount))return show(chat,null,'Формат: <code>TelegramID сумма rub</code> или <code>TelegramID сумма stars</code>.',kb([[adminBtn('Отмена','rf')]]));
+    await rfReconcile();const s=await rfRpc<RFStats>('referral_stats',{p_tg:tgId});
+    if(amount>(currency==='rub'?s.rub-s.held_rub-s.paid_rub:s.stars-s.held_stars-s.paid_stars)+1e-7)return show(chat,null,'Сумма превышает доступный к выплате остаток.',kb([[adminBtn('Отмена','rf')]]));
+    const nonce=crypto.randomUUID().slice(0,8),request=crypto.randomUUID();
+    await stSet('await',null);await stSet('rf_confirm',{kind:'payout',nonce,tg:tgId,amount,currency,request,exp:Date.now()+5*60000});
+    return show(chat,null,`Записать уже выполненную ручную выплату <b>${currency==='rub'?rfRub(amount):rfStars(amount)}</b> рефереру <code>${tgId}</code>?\n\nЭто только запись в учёте, не перевод денег.`,kb([[adminBtn('✅ Подтвердить учёт','rf:yes:'+nonce,'success')],[adminBtn('Отмена','rf')]]));
+  }
+}
+
 async function adminCallback(cq: { id: string; data?: string; message?: { chat: { id: number }; message_id: number } }) {
   const chatId = cq.message?.chat.id ?? ADMIN_ID, msgId = cq.message?.message_id ?? null;
   if (chatId !== ADMIN_ID) { await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Откройте личный чат с ботом' }); return; }
@@ -1186,9 +1374,11 @@ async function adminCallback(cq: { id: string; data?: string; message?: { chat: 
   try {
     // Любая другая кнопка отменяет ожидание текста рассылки/поста: иначе следующий поиск по @нику стал бы рассылкой
     if (!['ba', 'cp', 'go', 'no', 'nop', 'sq'].includes(k)) await stSet('await', null);
+    if (k !== 'rf') await stSet('rf_confirm',null);
     if (k === 'm') { await stSet('await', null); await stSet('ca_confirm',null); await show(chatId, msgId, ADMIN_HELP, MENU()); }
     else if (k === 'am') { await stSet('ca_confirm',null); await view(adminSection(a)); }
     else if (k === 'ca') await campaignCallback(chatId, msgId, a, b);
+    else if (k === 'rf') await rfAdminCallback(chatId,msgId,a,b);
 
     else if (k === 'wa') {   // одноразовый вход в админку (сайт или приложение «P2Pro Админ»): 5 минут, один раз
       const code = adminCode();
@@ -1328,6 +1518,10 @@ async function adminMessage(msg: Msg): Promise<boolean> {
   if (text.startsWith('/start')) return false;
   try {
     const aw = await stGet<{ kind: string; aud?: Aud; at: number; id?: number; key?: string; version?:string } | null>('await', null);
+    if (aw?.kind === 'rf') {
+      if (Date.now()-aw.at < 60*60e3 && !text.startsWith('/')) { await rfAdminInput(chatId,text,aw.key??'',aw.version);return true; }
+      await stSet('await',null);
+    }
     if (aw?.kind === 'ca') {
       if (Date.now()-aw.at < 60*60e3 && !text.startsWith('/')) {
         if (!text) { await show(chatId,null,'Пришлите текст параметра или нажмите «Отмена».',kb([[adminBtn('Отмена','ca')]])); return true; }
@@ -1367,6 +1561,7 @@ async function adminMessage(msg: Msg): Promise<boolean> {
     if (!text) return false;
     const [cmd, a = '', b = ''] = text.split(/\s+/), args = text.split(/\s+/).slice(1);
     const c = cmd.toLowerCase().replace(/@\w+$/, '');
+    if (c === '/refadmin') { await rfAdminView(chatId,null); return true; }
     if (c === '/basepost') { await blPost(chatId, true); return true; }
     if (c === '/health') { await show(chatId, null, await healthText(), toMenu([{ text: '🔄 Проверить', callback_data: 'hw' }])); return true; }
     if (c === '/month') {   // свои итоги прошлого месяца — посмотреть, как выглядит рассылка 1-го числа
@@ -1461,6 +1656,7 @@ async function payFails(now: number) {
 
 async function tick() {
   const now = Date.now();
+  await rfReconcile();
   // 1. Новые пользователи и оплаты — уведомления владельцу. При первом запуске только запоминаем время
   const seen = await stGet<{ at: string } | null>('seen', null);
   const nowIso = new Date().toISOString();   // всё, что появится после этой отметки, покажем в следующий раз
@@ -1626,6 +1822,7 @@ async function startKb(tgId: number, cfg?: WCfg) {
   } catch (e) { console.error('start kb', e); }
   return kb([[wbtn(cfg, 'open', { web_app: { url: APP }, style: 'primary' })], [wbtn(cfg, 'rate', { callback_data: 'my:rate' }), wbtn(cfg, 'day', { callback_data: 'my:day' })],
     [wbtn(cfg, 'month', { callback_data: 'my:month' }), pro], [wbtn(cfg, 'channel', { url: 'https://t.me/' + CHANNEL.slice(1) }), wbtn(cfg, 'support', { url: SUPPORT })],
+    ...(SERVICE && await rfEnabled(tgId).catch(()=>false) ? [[{text:'🎁 Пригласить друзей',callback_data:'my:ref'}]] : []),
     ...(usefulShown(uc).length ? [[{ text: uc.btn, callback_data: 'my:useful' }]] : [])]);
 }
 // Длина строки в единицах Telegram (UTF-16)
@@ -1906,6 +2103,7 @@ async function myCallback(cq: { id: string; data?: string; from?: { id: number; 
     if (!ok) return editError('Не получилось получить курс с биржи — попробуйте через минуту.');
     return;
   }
+  if (a === 'ref' && chat===tgId) return rfCabinet(tgId,mid);
   if (a === 'useful') {
     const m = usefulMsg(await usefulCfg()); return show(m.text, m.rows);
   }
@@ -3645,6 +3843,11 @@ Deno.serve(async (req) => {
   if (cq && /^l[gn]:/.test(cq.data ?? '') && SERVICE) { await loginAnswer(cq).catch((e) => console.error('login', e)); return new Response('ok'); }
   // Кнопки меню и админки отвечаем Telegram сразу, а работу (картинки, подсчёты по всем сделкам) доделываем после.
   // Иначе Telegram ждёт, считает бота зависшим, шлёт нажатие повторно и держит остальные сообщения в очереди
+  if (cq && /^rfc:[a-f0-9]{32}$/.test(cq.data??'') && SERVICE) {
+    await tg('answerCallbackQuery',{callback_query_id:cq.id});
+    if(cq.message?.chat.id===cq.from.id) background(rfStart(cq.from.id,cq.data.slice(4)));
+    return new Response('ok');
+  }
   if (cq && /^my:/.test(cq.data ?? '') && SERVICE) { background(myCallback(cq).catch((e) => console.error('my', e))); return new Response('ok'); }
   if (cq && /^sv:/.test(cq.data ?? '') && SERVICE) { await saveChatDeal(cq).catch((e) => console.error('save deal', e)); return new Response('ok'); }
   if (cq && cq.data === 'pc:n' && SERVICE) {
@@ -3682,6 +3885,12 @@ Deno.serve(async (req) => {
         return new Response('ok');
       }
       if (isAdmin(msg.from?.id) && await adminMessage(msg)) return new Response('ok');
+      if(msg.from && SERVICE) {
+        const rm=text.trim().match(/^\/start r_([a-f0-9]{32})$/);
+        if(rm && await rfStart(msg.from.id,rm[1])) return new Response('ok');
+        if(/^\/ref(@\w+)?$/i.test(text.trim())) {await rfCabinet(msg.from.id,undefined);return new Response('ok');}
+        if(await rfAnswer(msg)) return new Response('ok');
+      }
       // Партнёр подключает свой кабинет по ссылке из админки
       const pc = text.trim().match(/^\/start pc_([A-Z2-9]{16})$/);
       if (pc && msg.from && SERVICE) { await partnerClaim(msg.from, pc[1]); return new Response('ok'); }
