@@ -58,7 +58,7 @@ const isTg = (email?: string) => /@telegram\.invalid$/i.test(email ?? '');
 type AUser = { id: string; email?: string; created_at: string; last_sign_in_at?: string; banned_until?: string | null; user_metadata?: Record<string, unknown> };
 type Pay = { ts: string; amount: number; period?: string; method?: string; days?: number };
 type Sub = { user_id: string; pro_since: string | null; pro_until: string | null; auto_renew: boolean; pay_method: string | null; period: string; payments: Pay[]; reminded_for?: string | null } | null;
-type Btn = { text: string; callback_data?: string; url?: string; web_app?: { url: string }; icon_custom_emoji_id?: string };
+type Btn = { text: string; callback_data?: string; url?: string; web_app?: { url: string }; icon_custom_emoji_id?: string; style?: 'primary' | 'success' | 'danger' };
 type Ent = { type: string; offset: number; length: number; url?: string; custom_emoji_id?: string; language?: string };
 type Msg = { message_id: number; chat: { id: number; type: string }; from?: { id: number; first_name?: string; username?: string }; text?: string; entities?: Ent[] };
 const kb = (rows: Btn[][]) => ({ inline_keyboard: rows });
@@ -99,18 +99,34 @@ async function stTake<T>(key: string): Promise<T | null> {   // забрать �
   return (data?.[0]?.value as T) ?? null;
 }
 
+const adminBtn = (text: string, callback_data: string, style?: Btn['style']): Btn => ({ text, callback_data, ...(style ? { style } : {}) });
 const MENU = () => kb([
-  [{ text: '📊 Статистика', callback_data: 'st' }, { text: '👥 Пользователи', callback_data: 'l:0' }],
-  [{ text: '📣 Рассылка', callback_data: 'bc' }, { text: '🎟 Промокоды', callback_data: 'pl' }],
-  [{ text: '📢 Канал', callback_data: 'ch' }, { text: '💱 Курс в канал', callback_data: 'rc' }],
-  [{ text: '⏰ Запланировано', callback_data: 'sl' }, { text: '🌅 Утренний отчёт', callback_data: 'rp' }],
-  [{ text: '🔍 Поиск', callback_data: 'fs' }, { text: '🛡 Чёрный список', callback_data: 'bl:m' }],
-  [{ text: '🩺 Сторож', callback_data: 'hw' }, { text: '🖥 Веб-админка', callback_data: 'wa' }],
-  [{ text: '👋 Напомнить ушедшим', callback_data: 'wb:op' }, { text: '✏️ Приветствие и кнопки', callback_data: 'wl' }],
+  [adminBtn('🏷 Акции PRO', 'ca', 'primary')],
+  [adminBtn('👥 Пользователи', 'am:users'), adminBtn('📊 Статистика', 'st')],
+  [adminBtn('🎟 Промокоды', 'pl'), adminBtn('📣 Продвижение', 'am:marketing')],
+  [adminBtn('🛡 Безопасность', 'am:security'), adminBtn('⚙️ Настройки', 'am:settings')],
+  [adminBtn('📖 Справочник команд', 'am:help')],
 ]);
 const toMenu = (extra: Btn[] = []) => kb([[...extra, { text: '‹ Меню', callback_data: 'm' }]]);
-const ADMIN_HELP = `<b>🛠 Админ-панель P2Pro</b>\n\nВыберите раздел. Чтобы найти пользователя, просто пришлите мне @ник, почту или Telegram id.\n\n` +
-  `Команды: /stats, /user @ник, /give @ник 30, /revoke @ник, /promo КОД ДНИ [ЛИМИТ] [СРОК_ДНЕЙ], /price @ник МЕСЯЦ [ГОД], /pricerub @ник МЕСЯЦ [ГОД], /refund НОМЕР_ПЛАТЕЖА, /cancel`;
+const ADMIN_HELP = '<b>P2Pro · Управление</b>\n\nВыберите раздел. Акции меняют общие цены PRO, а промокоды и карточки пользователей — персональные условия.\n\n🔎 Для поиска просто пришлите ник, e-mail или Telegram ID.';
+function adminSection(k: string) {
+  const sub = (text: string, rows: Btn[][]) => ({ text, markup: kb([...rows,[adminBtn('‹ Главное меню','m')]]) });
+  if (k === 'users') return sub('<b>👥 Пользователи</b>\n\nНайдите аккаунт, чтобы просмотреть подписку, выдать дни PRO, изменить персональную цену или заблокировать доступ.',[
+    [adminBtn('🔍 Найти пользователя','fs','primary')],[adminBtn('📋 Все пользователи','l:0')],[adminBtn('👋 Вернуть ушедших','wb:op')]
+  ]);
+  if (k === 'marketing') return sub('<b>📣 Продвижение</b>\n\nРассылки, публикации в канале и запланированные сообщения. Перед отправкой бот покажет подтверждение.',[
+    [adminBtn('📣 Рассылка','bc','primary')],[adminBtn('📢 Канал','ch'),adminBtn('💱 Курс в канал','rc')],[adminBtn('⏰ Запланировано','sl'),adminBtn('👋 Вернуть ушедших','wb:op')]
+  ]);
+  if (k === 'security') return sub('<b>🛡 Безопасность</b>\n\nМодерация жалоб, чёрный список и проверка работоспособности сервиса.',[
+    [adminBtn('🛡 Чёрный список','bl:m','primary')],[adminBtn('🩺 Сторож','hw')]
+  ]);
+  if (k === 'settings') return sub('<b>⚙️ Настройки</b>\n\nНастройка приветствия, кнопок, автоматики и отчётов. Для ежедневной работы веб-админка не нужна.',[
+    [adminBtn('✏️ Приветствие и кнопки','wl')],[adminBtn('🌅 Утренний отчёт','rp')],[adminBtn('🖥 Веб-админка','wa')]
+  ]);
+  return sub('<b>📖 Справочник команд</b>\n\n<b>Управление</b>\n/admin — главное меню\n/campaign — общая распродажа\n/stats — показатели проекта\n/health — проверка сервисов\n\n<b>Пользователи и доступ</b>\n<code>/user @ник</code> — карточка\n<code>/give @ник 30</code> — выдать PRO на 30 дней\n<code>/revoke @ник</code> — отключить PRO\n\n<b>Цены и промокоды</b>\n<code>/promo START30 30 100 14</code> — 30 дней PRO, 100 активаций, 14 дней срока\n<code>/promo NEWYEAR 30%</code> — скидка на следующую покупку\n<code>/pricerub @ник 299 2990</code> — персональные цены в рублях\n<code>/price @ник 250 1900</code> — цены в Stars\n\n<b>Дополнительно</b>\n/refund НОМЕР_ПЛАТЕЖА — возврат Stars\n/basepost — пост о базе\n/month — мои итоги\n/payfail — пример сообщения при неоплате\n/cancel — отменить ожидаемый ввод или черновик.',[
+    [adminBtn('🏷 Акции PRO','ca','primary')],[adminBtn('🔍 Найти пользователя','fs')]
+  ]);
+}
 
 // Все аккаунты (Supabase отдаёт страницами по 1000), новые сверху
 async function allUsers(): Promise<AUser[]> {
@@ -923,28 +939,227 @@ async function rpMenu() {
 
 /* ---------- Ответы ---------- */
 // Новое сообщение или замена текущего (когда нажали кнопку)
+// Telegram Rich Messages: кнопки встроены в карточку, как в новом интерфейсе.
+// Сохраняем старые inline keyboard и сообщения как резервный вариант.
+const attrEsc = (s: string) => esc(s).replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+const richRows = (markup: unknown, icons = true): string | null => {
+  const rows = (markup as { inline_keyboard?: Btn[][] } | null)?.inline_keyboard;
+  if (!Array.isArray(rows) || !rows.length || rows.some(r => !r.length || r.length > 8)) return null;
+  let html = '';
+  for (const row of rows) {
+    html += '<tg-button-row>';
+    for (const b of row) {
+      // Не теряем функции неизвестных кнопок при переходе на новый формат.
+      if (Object.keys(b).some(k => !['text','callback_data','url','web_app','icon_custom_emoji_id','style'].includes(k))) return null;
+      const kinds = [typeof b.callback_data === 'string', typeof b.url === 'string', !!b.web_app?.url].filter(Boolean).length;
+      if (kinds !== 1 || typeof b.text !== 'string') return null;
+      const type = b.callback_data !== undefined ? 'callback_data' : b.url !== undefined ? 'url' : 'web_app';
+      const target = b.callback_data ?? b.url ?? b.web_app!.url;
+      let style = b.style;
+      if (!style && (b.web_app || /^(✅|▶️ Включить|Да, )/.test(b.text))) style = b.web_app ? 'primary' : 'success';
+      if (!style && /^(🗑 Да|⛔ Да|🚫 Да|⏸ Выключить)/.test(b.text)) style = 'danger';
+      const icon = icons && b.icon_custom_emoji_id && /^\d+$/.test(b.icon_custom_emoji_id) ? `<tg-emoji emoji-id="${b.icon_custom_emoji_id}">✨</tg-emoji> ` : '';
+      html += `<tg-button type="${type}" ${type === 'callback_data' ? 'data' : 'url'}="${attrEsc(target)}"${style ? ' style="' + style + '"' : ''}>${icon}${esc(b.text)}</tg-button>`;
+    }
+    html += '</tg-button-row>';
+  }
+  return html;
+};
+function richHtml(text: string, markup: unknown, icons = true, banner = false, heading = true): string | null {
+  const rows = richRows(markup, icons);
+  if (!rows || !text || text.length > 3800 || /<\/?(?:pre|blockquote)(?:\s|>)/i.test(text)) return null;
+  const paras = text.split(/\n\n+/).map((part,i) => {
+    const title = heading && i === 0 && part.match(/^<b>([^<>]+)<\/b>$/);
+    return title ? '<h2>' + title[1] + '</h2>' : '<p>' + part.replace(/\n/g,'<br>') + '</p>';
+  }).join('');
+  return (banner ? `<img src="${APP}img/og.jpg"/>` : '') + paras + rows;
+}
+async function richSend(chatId: number, msgId: number | null, text: string, markup: unknown, banner = false, heading = true) {
+  const rich = richHtml(text, markup, true, banner, heading);
+  if (!rich) return null;
+  const send = (html: string) => tg(msgId ? 'editMessageText' : 'sendRichMessage', {
+    chat_id: chatId, ...(msgId ? { message_id: msgId, reply_markup: { inline_keyboard: [] } } : {}), rich_message: { html }
+  });
+  let r = await send(rich);
+  if (r?.ok || /not modified/i.test(String(r?.description))) return r;
+  // Если ограничены эмодзи или Telegram не загрузил картинку — тот же экран без них.
+  if (r && (banner || rich.includes('<tg-emoji'))) {
+    const simple = richHtml(text, markup, false, false, heading);
+    if (simple && simple !== rich) r = await send(simple);
+  }
+  return r;
+}
 async function show(chatId: number, msgId: number | null, text: string, markup: unknown) {
   const body = { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}) };
+  if (markup) {
+    const r = await richSend(chatId, msgId, text, markup);
+    if (r?.ok || /not modified/i.test(r?.description ?? '')) return;
+  }
   if (msgId) {
     const r = await tg('editMessageText', { ...body, message_id: msgId });
     if (r?.ok || /not modified/.test(r?.description ?? '')) return;
   }
+  if (msgId && markup) {
+    const r = await richSend(chatId, null, text, markup);
+    if (r?.ok) return;
+  }
   await tg('sendMessage', body);
+}
+
+type Campaign = { title:string; enabled:boolean; starts_at:string|null; ends_at:string|null; rm:number; ry:number; m:number; y:number; updated_at:string };
+async function campaignRead(): Promise<Campaign> {
+  const { data,error } = await admin.from('pro_campaign').select('*').eq('singleton',true).single();
+  if (error || !data) throw new Error('Раздел акций не подключён к базе');
+  return data as Campaign;
+}
+async function campaignChange(act: 'campaign_save'|'campaign_toggle', body:Record<string,unknown>): Promise<Campaign> {
+      const cur = await campaignRead();
+      if (typeof body.updated_at !== 'string' || body.updated_at !== cur.updated_at) throw new Error('Настройки изменились. Обновите раздел.');
+      const now = new Date();
+      let patch: Record<string, unknown> = {};
+      if (act === 'campaign_save') {
+        if (cur.enabled) throw new Error('Сначала выключите акцию, чтобы изменить настройки');
+        const title = String(body.title ?? '').trim();
+        if (!title || title.length > 80) throw new Error('Название — от 1 до 80 символов');
+        const parseDate = (v: unknown) => {
+          if (v === null || v === '') return null;
+          if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(v) || !Number.isFinite(Date.parse(v))) throw new Error('Проверьте даты акции');
+          return new Date(v).toISOString();
+        };
+        const starts_at = parseDate(body.starts_at), ends_at = parseDate(body.ends_at);
+        if (starts_at && ends_at && Date.parse(starts_at) >= Date.parse(ends_at)) throw new Error('Окончание должно быть позже начала');
+        patch = { title, starts_at, ends_at, enabled: false };
+        for (const [k, max] of Object.entries({ rm: RUB.m, ry: RUB.y, m: STARS.m, y: STARS.y })) {
+          const v = body[k];
+          if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1 || v > max) throw new Error('Цена должна быть целым числом от 1 до обычной цены');
+          patch[k] = v;
+        }
+      } else {
+        if (typeof body.enabled !== 'boolean') throw new Error('Неверный статус акции');
+        if (body.enabled) {
+          const start = cur.starts_at || now.toISOString();
+          if (!cur.ends_at || Date.parse(cur.ends_at) <= Math.max(now.getTime(), Date.parse(start))) throw new Error('Укажите будущее время окончания акции');
+          if (cur.rm === RUB.m && cur.ry === RUB.y && cur.m === STARS.m && cur.y === STARS.y) throw new Error('Укажите хотя бы одну цену со скидкой');
+          patch = { enabled: true, starts_at: start };
+        } else patch = { enabled: false };
+      }
+      const { data, error } = await admin.from('pro_campaign').update({ ...patch, updated_at: now.toISOString() }).eq('singleton', true).eq('updated_at', cur.updated_at).select('*').maybeSingle();
+      if (error || !data) throw new Error('Не удалось сохранить. Обновите раздел.');
+      return data as Campaign;
+}
+
+const CA_BASE = { rm:490, ry:3990, m:350, y:2650 };
+const caDate = (d: string|null) => d ? new Date(d).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}) + ' МСК' : 'не задано';
+const caStatus = (c:Campaign) => !c.enabled ? '⚪ Выключена' : Date.parse(c.ends_at || '') <= Date.now() ? '⌛ Завершена' : Date.parse(c.starts_at || '') > Date.now() ? '🕓 Запланирована' : '🟢 Действует';
+const caPrices = (c:Campaign) => `<b>Рубли · СБП, карта, крипта</b>\nМесяц: <b>${c.rm} ₽</b> · год: <b>${c.ry} ₽</b>\n<b>Telegram Stars</b>\nМесяц: <b>${c.m} ⭐</b> · год: <b>${c.y} ⭐</b>`;
+function campaignPanel(c:Campaign) {
+  const edit = c.enabled ? [] : [
+    [adminBtn('✏️ Название','ca:edit:title')],
+    [adminBtn('₽ Цены','ca:edit:rub','primary'),adminBtn('⭐ Цены','ca:edit:stars','primary')],
+    [adminBtn('⚡ Быстрая скидка','ca:pct')],
+    [adminBtn('🕐 Начало','ca:edit:start'),adminBtn('🏁 Окончание','ca:edit:end')],
+  ];
+  return { text: `<b>🏷 Акции PRO</b>\n\n${esc(c.title)} · <b>${caStatus(c)}</b>\n\n${caPrices(c)}\n\nНачало: ${c.starts_at ? caDate(c.starts_at) : 'с момента включения'}\nОкончание: ${caDate(c.ends_at)}\n\n${c.enabled ? 'Чтобы изменить цены, сначала выключите акцию.' : 'Настройки сохраняются без запуска. Включение — только с подтверждением.'}\n\nПри оплате применяется меньшая из общей и персональной цен. Комиссия платёжки может прибавляться отдельно. Уже созданные счета и подписки сохраняются.`,
+    markup:kb([...edit,[adminBtn(c.enabled?'⏸ Выключить акцию':'▶️ Включить акцию','ca:confirm',c.enabled?'danger':'success')],[adminBtn('🔄 Обновить','ca'),adminBtn('‹ Меню','m')]]) };
+}
+const CA_HINTS: Record<string,string> = {
+ title:'Пришлите название акции (до 80 символов).',
+ rub:'Пришлите две цены в рублях через пробел: месяц и год. Например: <code>299 2990</code>.',
+ stars:'Пришлите две цены в звёздах через пробел: месяц и год. Например: <code>250 1900</code>.',
+ start:'Пришлите дату и время по Москве: <code>28.12.2026 10:00</code>. Или <code>сейчас</code> — начнётся при включении.',
+ end:'Пришлите дату и время окончания по Москве: <code>08.01.2027 00:00</code>.',
+ percent:'Пришлите процент скидки от 1 до 90. Он применяется отдельно к каждой из четырёх обычных цен.'
+};
+function caParseMsk(text:string): string | null {
+  const m=text.trim().match(/^(\d{2})\.(\d{2})\.(\d{4})[ T](\d{2}):(\d{2})$/);
+  if (!m) throw new Error('Формат: ДД.ММ.ГГГГ ЧЧ:ММ');
+  const iso=`${m[3]}-${m[2]}-${m[1]}T${m[4]}:${m[5]}:00`;
+  const at=Date.parse(iso+'+03:00');
+  if (!Number.isFinite(at) || new Date(at+10800000).toISOString().slice(0,19)!==iso) throw new Error('Проверьте дату и время');
+  return new Date(at).toISOString();
+}
+function caDiscount(p:number) {
+  if (!Number.isInteger(p)||p<1||p>90) throw new Error('Скидка — от 1 до 90%');
+  return Object.fromEntries(Object.entries(CA_BASE).map(([k,v])=>[k,Math.max(1,Math.round(v*(100-p)/100))]));
+}
+async function campaignSaveDraft(c:Campaign, patch:Record<string,unknown>) {
+  return campaignChange('campaign_save',{...c,...patch,updated_at:c.updated_at});
+}
+async function campaignCallback(chatId:number,msgId:number|null,a:string,b:string) {
+  if (chatId!==ADMIN_ID) return;
+  const panel=(c:Campaign)=>{const v=campaignPanel(c);return show(chatId,msgId,v.text,v.markup);};
+  const c=await campaignRead();
+  // Закрытие/смена экрана отменяет старое подтверждение включения.
+  if(a!=='yes') await stSet('ca_confirm',null);
+  if (!a) return panel(c);
+  if (a==='edit') {
+    if (c.enabled) throw new Error('Сначала выключите акцию');
+    if (!CA_HINTS[b]) throw new Error('Неизвестный параметр');
+    await stSet('await',{kind:'ca',key:b,version:c.updated_at,at:Date.now()});
+    return show(chatId,msgId,`<b>✏️ Настройка акции</b>\n\n${CA_HINTS[b]}\n\nСохранение не включает акцию.`,kb([[adminBtn('Отмена','ca')]]));
+  }
+  if (a==='pct') {
+    if(c.enabled) throw new Error('Сначала выключите акцию');
+    return show(chatId,msgId,'<b>⚡ Быстрая скидка</b>\n\nПроцент рассчитывается от обычных цен. Акция останется выключенной.',kb([
+      [10,20,25].map(n=>adminBtn('−'+n+'%',`ca:discount:${n}`)),
+      [30,40,50].map(n=>adminBtn('−'+n+'%',`ca:discount:${n}`)),
+      [adminBtn('Свой процент','ca:edit:percent')],[adminBtn('‹ Назад','ca')]
+    ]));
+  }
+  if(a==='discount') {
+    if(c.enabled) throw new Error('Сначала выключите акцию');
+    return panel(await campaignSaveDraft(c,caDiscount(Number(b))));
+  }
+  if(a==='confirm') {
+    const nonce=crypto.randomUUID().slice(0,12), enabled=!c.enabled;
+    await stSet('ca_confirm',{nonce,enabled,version:c.updated_at,at:Date.now()});
+    return show(chatId,msgId,`<b>${enabled?'Включить общую акцию?':'Выключить общую акцию?'}</b>\n\n${enabled?caPrices(c)+'\n\nОкончание: '+caDate(c.ends_at)+'\nЦены будут доступны всем в заданный период.':'Новые счета будут по обычным или персональным ценам.'}\n\nПодтвердите действие.`,kb([[adminBtn(enabled?'✅ Подтверждаю включение':'⏸ Подтверждаю отключение','ca:yes:'+nonce,enabled?'success':'danger')],[adminBtn('Отмена','ca')]]));
+  }
+  if(a==='yes') {
+    const d=await stGet<{nonce:string;enabled:boolean;version:string;at:number}|null>('ca_confirm',null);
+    if(!d||d.nonce!==b||Date.now()-d.at>5*60e3||d.version!==c.updated_at) throw new Error('Подтверждение устарело. Откройте раздел снова.');
+    const taken=await stTake<typeof d>('ca_confirm');
+    if(!taken||taken.nonce!==b) throw new Error('Подтверждение уже использовано');
+    return panel(await campaignChange('campaign_toggle',{enabled:d.enabled,updated_at:d.version}));
+  }
+  return panel(c);
+}
+async function campaignInput(chatId:number,text:string,key:string,version?:string) {
+  try {
+    const c=await campaignRead();
+    if(c.enabled || c.updated_at!==version) { await stSet('await',null); throw new Error('Настройки изменились. Откройте акцию заново.'); }
+    let patch:Record<string,unknown>={};
+    if(key==='title') patch={title:text};
+    else if(key==='rub'||key==='stars') {
+      const t=text.trim().split(/\s+/);
+      if(t.length!==2||!t.every(x=>/^\d+$/.test(x))) throw new Error('Нужны две целые цены через пробел');
+      patch=key==='rub'?{rm:Number(t[0]),ry:Number(t[1])}:{m:Number(t[0]),y:Number(t[1])};
+    } else if(key==='start') patch={starts_at:/^(сейчас|now|-)$/i.test(text.trim())?null:caParseMsk(text)};
+    else if(key==='end') patch={ends_at:caParseMsk(text)};
+    else if(key==='percent') patch=caDiscount(Number(text.trim().replace(/%$/,'')));
+    else throw new Error('Неизвестный параметр');
+    const saved=await campaignSaveDraft(c,patch);await stSet('await',null);
+    const v=campaignPanel(saved);return show(chatId,null,'✅ Настройки сохранены. Акция выключена.\n\n'+v.text,v.markup);
+  }catch(e){return show(chatId,null,'⚠️ '+esc(String((e as Error)?.message??e))+'\n\n'+(CA_HINTS[key]??''),kb([[adminBtn('Отмена','ca')]]));}
 }
 
 async function adminCallback(cq: { id: string; data?: string; message?: { chat: { id: number }; message_id: number } }) {
   const chatId = cq.message?.chat.id ?? ADMIN_ID, msgId = cq.message?.message_id ?? null;
+  if (chatId !== ADMIN_ID) { await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Откройте личный чат с ботом' }); return; }
   const [k, a = '', b = '', c = ''] = String(cq.data ?? '').split(':');
   let toastText = '';
   const view = async (v: { text: string; markup: unknown }) => show(chatId, msgId, v.text, v.markup);
   try {
     // Любая другая кнопка отменяет ожидание текста рассылки/поста: иначе следующий поиск по @нику стал бы рассылкой
     if (!['ba', 'cp', 'go', 'no', 'nop', 'sq'].includes(k)) await stSet('await', null);
-    if (k === 'm') { await stSet('await', null); await show(chatId, msgId, ADMIN_HELP, MENU()); }
+    if (k === 'm') { await stSet('await', null); await stSet('ca_confirm',null); await show(chatId, msgId, ADMIN_HELP, MENU()); }
+    else if (k === 'am') { await stSet('ca_confirm',null); await view(adminSection(a)); }
+    else if (k === 'ca') await campaignCallback(chatId, msgId, a, b);
+
     else if (k === 'wa') {   // одноразовый вход в админку (сайт или приложение «P2Pro Админ»): 5 минут, один раз
       const code = adminCode();
       await stSet('wa:' + code, { exp: Date.now() + 5 * 60e3 });
-      await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: `🖥 <b>Вход в админку</b>\n\nКод для приложения «P2Pro Админ» (нажмите — скопируется):\n<code>${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}</code>\n\nИли откройте на сайте кнопкой ниже. Код и ссылка одноразовые, действуют 5 минут. Никому их не пересылайте.`,
+      await tg('sendMessage', { chat_id: chatId, parse_mode: 'HTML', text: `🖥 <b>Вход в админку</b>\n\nКод для веб-админки (нажмите — скопируется):\n<code>${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}</code>\n\nИли откройте на сайте кнопкой ниже. Код и ссылка одноразовые, действуют 5 минут. Никому их не пересылайте.`,
         reply_markup: kb([[{ text: '🖥 Открыть на сайте', url: `${APP}admin#k=${code}` }]]) });
       toastText = 'Ссылка отправлена';
     }
@@ -1078,7 +1293,14 @@ async function adminMessage(msg: Msg): Promise<boolean> {
   const view0 = (v: { text: string; markup: unknown }) => show(chatId, null, v.text, v.markup);
   if (text.startsWith('/start')) return false;
   try {
-    const aw = await stGet<{ kind: string; aud?: Aud; at: number; id?: number; key?: string } | null>('await', null);
+    const aw = await stGet<{ kind: string; aud?: Aud; at: number; id?: number; key?: string; version?:string } | null>('await', null);
+    if (aw?.kind === 'ca') {
+      if (Date.now()-aw.at < 60*60e3 && !text.startsWith('/')) {
+        if (!text) { await show(chatId,null,'Пришлите текст параметра или нажмите «Отмена».',kb([[adminBtn('Отмена','ca')]])); return true; }
+        await campaignInput(chatId,text,aw.key??'',aw.version);return true;
+      }
+      await stSet('await',null);
+    }
     if ((aw?.kind === 'wlt' || aw?.kind === 'wlb') && Date.now() - aw.at < 60 * 60e3 && text && !text.startsWith('/')) { await wlSave(msg, aw); return true; }
     // Чёрный список: своя причина отказа или свой тип нарушения — текстом
     if ((aw?.kind === 'blr' || aw?.kind === 'blk') && aw.id && Date.now() - aw.at < 60 * 60e3 && text && !text.startsWith('/')) {
@@ -1121,14 +1343,16 @@ async function adminMessage(msg: Msg): Promise<boolean> {
     if (c === '/copypack') { await copyPack(chatId, a, args.slice(1).join(' ')); return true; }
     if (c === '/admin') {
       await tg('setMyCommands', { scope: { type: 'chat', chat_id: ADMIN_ID }, commands: [
-        { command: 'admin', description: 'Админ-панель' }, { command: 'stats', description: 'Статистика' }, { command: 'basepost', description: 'Пост-счётчик базы мошенников' }, { command: 'health', description: 'Сторож: всё ли работает' }, { command: 'month', description: 'Мои итоги прошлого месяца' },
+        { command: 'admin', description: 'Админ-панель' }, { command: 'campaign', description: 'Общие акции PRO' }, { command: 'adminhelp', description: 'Справочник команд' }, { command: 'stats', description: 'Статистика' }, { command: 'basepost', description: 'Пост-счётчик базы мошенников' }, { command: 'health', description: 'Сторож: всё ли работает' }, { command: 'month', description: 'Мои итоги прошлого месяца' },
         { command: 'user', description: 'Карточка: /user @ник' }, { command: 'give', description: 'Выдать PRO: /give @ник 30' },
         { command: 'revoke', description: 'Забрать PRO: /revoke @ник' }, { command: 'promo', description: 'Промокод: /promo КОД ДНИ' },
         { command: 'price', description: 'Цена в ⭐: /price @ник 250 1900' }, { command: 'pricerub', description: 'Цена в ₽: /pricerub @ник 350 2900' }, { command: 'refund', description: 'Возврат звёзд: /refund НОМЕР' }, { command: 'cancel', description: 'Отменить рассылку/пост' }, { command: 'start', description: 'Открыть P2Pro' } ] });
       await tg('setMyCommands', { commands: [{ command: 'start', description: 'Открыть P2Pro' }, { command: 'itogi', description: 'Итоги дня прямо сейчас' }] });
-      await stSet('await', null);
+      await stSet('await', null); await stSet('ca_confirm',null);
       await show(chatId, null, ADMIN_HELP, MENU());
-    } else if (c === '/cancel') { await stSet('await', null); await stTake('draft'); await show(chatId, null, 'Отменено.', MENU()); }
+    } else if (c === '/campaign') { await stSet('await',null); await stSet('ca_confirm',null); await view0(campaignPanel(await campaignRead())); }
+    else if (c === '/adminhelp') { await stSet('await',null); await view0(adminSection('help')); }
+    else if (c === '/cancel') { await stSet('await', null); await stSet('ca_confirm',null); await stTake('draft'); await show(chatId, null, 'Отменено.', MENU()); }
     else if (c === '/payfail') await payFailMsg(chatId);   // пример сообщения «оплата не прошла»
     else if (c === '/stats') await show(chatId, null, await statsText(), toMenu([{ text: '🔄 Обновить', callback_data: 'st' }]));
     else if (c === '/promo') await show(chatId, null, await promoCreate(args), kb([[{ text: '🎟 Промокоды', callback_data: 'pl' }]]));
@@ -1366,7 +1590,7 @@ async function startKb(tgId: number, cfg?: WCfg) {
     const uid = await userOfTg(tgId);
     if (!(await trialFree(uid, tgId))) pro = wbtn(cfg, 'pro', { callback_data: 'my:pro' });
   } catch (e) { console.error('start kb', e); }
-  return kb([[wbtn(cfg, 'open', { web_app: { url: APP } })], [wbtn(cfg, 'rate', { callback_data: 'my:rate' }), wbtn(cfg, 'day', { callback_data: 'my:day' })],
+  return kb([[wbtn(cfg, 'open', { web_app: { url: APP }, style: 'primary' })], [wbtn(cfg, 'rate', { callback_data: 'my:rate' }), wbtn(cfg, 'day', { callback_data: 'my:day' })],
     [wbtn(cfg, 'month', { callback_data: 'my:month' }), pro], [wbtn(cfg, 'channel', { url: 'https://t.me/' + CHANNEL.slice(1) }), wbtn(cfg, 'support', { url: SUPPORT })],
     ...(usefulShown(uc).length ? [[{ text: uc.btn, callback_data: 'my:useful' }]] : [])]);
 }
@@ -1385,6 +1609,12 @@ async function subPrompt(chat: number, name: string) {
   const markup = kb([[{ text: '📢 Подписаться на канал', url: 'https://t.me/' + CHANNEL.slice(1) }], [{ text: '✅ Я подписался', callback_data: 'sub:chk' }]]);
   const caption = `👋 ${esc(name.trim().slice(0, 40)) || 'Привет'}, рады видеть вас в <b>P2Pro</b>!\n\n` +
     `Подпишитесь на наш канал ${CHANNEL}: курс USDT, база мошенников, советы и новости P2Pro.\n\nПотом нажмите «✅ Я подписался» — и откроется меню.`;
+  // Новый интерфейс: баннер и кнопки внутри rich message; при недоступности старый вариант.
+  const rh = richHtml(caption,markup);
+  if (rh) {
+    const rich = await tg('sendRichMessage',{chat_id:chat,rich_message:{html:`<img src="${APP}img/sub-channel.jpg"/>`+rh}});
+    if(rich?.ok) { background(admin.rpc('bot_click',{p_action:'subask',p_tg:chat}).then(()=>{},()=>{})); return; }
+  }
   // Картинку загружаем в Telegram один раз и дальше шлём по её file_id
   const fid = await stGet<string>('subcard', '');
   let r = fid ? await tg('sendPhoto', { chat_id: chat, photo: fid, caption, parse_mode: 'HTML', reply_markup: markup }) : null;
@@ -1428,9 +1658,40 @@ async function welcomeTries(tgId: number, rawName: string): Promise<Record<strin
   const own = (e: Ent[], m: unknown) => ({ text, entities: e, link_preview_options: { is_disabled: true }, reply_markup: m });
   return [own(ents, markup), own(ents, noIcons), own(ents.filter((e) => e.type !== 'custom_emoji'), noIcons), std(noIcons)];
 }
+// Форматирование своего приветствия сохраняется. Если неизвестный тип
+// entity невозможно безопасно перевести, оставляем исходное обычное сообщение.
+function welcomeHtml(t: Record<string, unknown>): string | null {
+  const text = String(t.text ?? '');
+  if (t.parse_mode === 'HTML') return text;
+  const es = Array.isArray(t.entities) ? t.entities as Ent[] : [];
+  const tags: Record<string,string> = { bold:'b',italic:'i',underline:'u',strikethrough:'s',spoiler:'tg-spoiler',code:'code' };
+  const auto = ['url','mention','hashtag','cashtag','bot_command','email','phone_number'];
+  const ranges: { st:number; en:number; open:string; close:string }[] = [];
+  for (const e of es) {
+    const st = e.offset, en = st + e.length; if (st < 0 || en > text.length || en <= st) return null;
+    if (auto.includes(e.type)) continue;
+    if (tags[e.type]) ranges.push({st,en,open:'<'+tags[e.type]+'>',close:'</'+tags[e.type]+'>'});
+    else if (e.type === 'text_link' && e.url) ranges.push({st,en,open:'<a href="'+attrEsc(e.url)+'">',close:'</a>'});
+    else if (e.type === 'custom_emoji' && e.custom_emoji_id && /^\d+$/.test(e.custom_emoji_id)) ranges.push({st,en,open:'<tg-emoji emoji-id="'+e.custom_emoji_id+'">',close:'</tg-emoji>'});
+    else return null;
+  }
+  ranges.sort((x,y)=>x.st-y.st || y.en-x.en);
+  let out = '', stack: typeof ranges = [], next=0;
+  for (let i=0;i<=text.length;i++) {
+    while (stack.length && stack.at(-1)!.en===i) out+=stack.pop()!.close;
+    while (ranges[next]?.st===i) {
+      const r=ranges[next++]; if (stack.length && r.en>stack.at(-1)!.en) return null;
+      stack.push(r);out+=r.open;
+    }
+    if(i<text.length) out+=esc(text[i]);
+  }
+  return stack.length ? null : out;
+}
 // Кнопка «‹ Назад»: текстовый экран меняем обратно на приветствие, картинку (итоги дня, курс) удаляем и присылаем приветствие
 async function backToMenu(chat: number, mid: number | undefined, isText: boolean, tgId: number, rawName: string) {
   if (mid && isText) for (const t of await welcomeTries(tgId, rawName)) {
+    const h = welcomeHtml(t);
+    if (h !== null) { const rr = await richSend(chat, mid, h, t.reply_markup, true, false); if (rr?.ok || /not modified/i.test(String(rr?.description))) return; }
     const r = await tg('editMessageText', { chat_id: chat, message_id: mid, ...t });
     if (r?.ok || /not modified/i.test(String(r?.description))) return;
   }
@@ -1440,15 +1701,21 @@ async function backToMenu(chat: number, mid: number | undefined, isText: boolean
 // Экран меню: меняем текущее сообщение на новый текст с кнопкой «‹ Назад». Не вышло (например, это картинка) — новое сообщение
 async function menuScreen(chat: number, mid: number | undefined, text: string, rows: Btn[][]) {
   const body = { text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: kb([...rows, [BACK]]) };
+  const rr = await richSend(chat, mid ?? null, text, body.reply_markup);
+  if (rr?.ok || /not modified/i.test(String(rr?.description))) return rr;
   if (mid) {
     const r = await tg('editMessageText', { chat_id: chat, message_id: mid, ...body });
     if (r?.ok || /not modified/i.test(String(r?.description))) return r;
     await tg('deleteMessage', { chat_id: chat, message_id: mid });
+    const rr2 = await richSend(chat, null, text, body.reply_markup);
+    if(rr2?.ok) return rr2;
   }
   return tg('sendMessage', { chat_id: chat, ...body });
 }
 async function sendWelcome(chat: number, tgId: number, rawName: string): Promise<{ ok: boolean; plain?: boolean }> {
   for (const [i, t] of (await welcomeTries(tgId, rawName)).entries()) {
+    const h = welcomeHtml(t);
+    if (h !== null) { const rr = await richSend(chat, null, h, t.reply_markup, true, false); if (rr?.ok) return { ok: true, plain: i > 0 }; }
     const r = await tg('sendMessage', { chat_id: chat, ...t });
     if (r?.ok) return { ok: true, plain: i > 0 };
     if (/blocked|not found|deactivated/i.test(String(r?.description))) return { ok: false };   // человек закрыл бота — повторять незачем
@@ -1476,7 +1743,7 @@ async function wlCallback(chatId: number, msgId: number | null, a: string, b: st
   if (!a) return wlPanel(chatId, msgId);
   if (a === 'v') {
     const r = await sendWelcome(chatId, ADMIN_ID, 'Имя');
-    if (r.plain) await tg('sendMessage', { chat_id: chatId, text: '⚠️ Telegram не принял премиум-эмодзи от бота — показаны обычные. Чтобы бот мог отправлять премиум-эмодзи, Telegram требует купить боту дополнительное имя на Fragment.' });
+    if (r.plain) await tg('sendMessage', { chat_id: chatId, text: '⚠️ Telegram не принял премиум-эмодзи от бота — показаны обычные. Чтобы бот мог отправлять премиум-эмодзи, Telegram допускает иконки при активном Premium у владельца или дополнительном имени бота с Fragment.' });
     return;
   }
   if (a === 't') {
@@ -1574,7 +1841,7 @@ function flood(id: number) {
 // Итоги дня рисуют картинку — по запросу не чаще раза в 15 секунд
 const dayAsked = new Map<number, number>();
 const dayBusy = (id: number) => { const busy = Date.now() - (dayAsked.get(id) ?? 0) < 15e3; if (!busy) dayAsked.set(id, Date.now()); return busy; };
-async function myCallback(cq: { id: string; data?: string; from?: { id: number; first_name?: string }; message?: { chat: { id: number }; message_id?: number; text?: string } }) {
+async function myCallback(cq: { id: string; data?: string; from?: { id: number; first_name?: string }; message?: { chat: { id: number }; message_id?: number; text?: string; rich_message?: unknown } }) {
   const tgId = cq.from?.id ?? 0, chat = cq.message?.chat.id ?? tgId, a = (cq.data ?? '').slice(3), mid = cq.message?.message_id;
   // Кнопки меню /start открывают экран в том же сообщении; «‹ Назад» возвращает приветствие
   const show = (text: string, rows: Btn[][] = []) => menuScreen(chat, mid, text, rows);
@@ -1582,7 +1849,7 @@ async function myCallback(cq: { id: string; data?: string; from?: { id: number; 
   const drop = () => mid ? tg('deleteMessage', { chat_id: chat, message_id: mid }) : null;
   // Статистика кнопок меню (30-bot-clicks.sql): сколько раз и сколько разных людей нажали
   if (BOT_BTNS.includes(a) && tgId) background(admin.rpc('bot_click', { p_action: a, p_tg: tgId }).then(() => {}, () => {}));
-  if (a === 'back') { await tg('answerCallbackQuery', { callback_query_id: cq.id }); return backToMenu(chat, mid, cq.message?.text !== undefined, tgId, cq.from?.first_name ?? ''); }
+  if (a === 'back') { await tg('answerCallbackQuery', { callback_query_id: cq.id }); return backToMenu(chat, mid, (cq.message?.text !== undefined || cq.message?.rich_message !== undefined), tgId, cq.from?.first_name ?? ''); }
   // Карточку курса рисуем не чаще раза в 20 секунд на человека
   const busy = a === 'rate' && Date.now() - (rateAsked.get(tgId) ?? 0) < 20e3;
   await tg('answerCallbackQuery', { callback_query_id: cq.id, text: busy ? 'Карточка уже отправлена — курс обновится через минуту' : a === 'rate' ? 'Рисуем карточку курса…' : undefined });
@@ -3199,47 +3466,8 @@ async function adminApi(body: Record<string, unknown>) {
     }
     if (act === 'price_reset') { await needUser(); const { error } = await admin.from('custom_prices').delete().eq('user_id', id); if (error) throw error; return aj({ ok: true, user: await adminUser(id) }); }
     if (act === 'msg') { const t = String(body.text ?? '').trim(); if (!t) throw new Error('Пустое сообщение'); const u = await needUser(); return aj({ ok: true, notified: await notify(u.id, fmtText(t), kb([[{ text: '💬 Поддержка', url: SUPPORT }]])) }); }
-    if (act === 'campaign') {
-      const { data, error } = await admin.from('pro_campaign').select('*').eq('singleton', true).single();
-      if (error) throw new Error('Раздел акций не подключён к базе');
-      return aj({ campaign: data });
-    }
-    if (act === 'campaign_save' || act === 'campaign_toggle') {
-      const { data: cur, error: ce } = await admin.from('pro_campaign').select('*').eq('singleton', true).single();
-      if (ce || !cur) throw new Error('Раздел акций не подключён к базе');
-      if (typeof body.updated_at !== 'string' || body.updated_at !== cur.updated_at) throw new Error('Настройки изменились. Обновите раздел.');
-      const now = new Date();
-      let patch: Record<string, unknown> = {};
-      if (act === 'campaign_save') {
-        if (cur.enabled) throw new Error('Сначала выключите акцию, чтобы изменить настройки');
-        const title = String(body.title ?? '').trim();
-        if (!title || title.length > 80) throw new Error('Название — от 1 до 80 символов');
-        const parseDate = (v: unknown) => {
-          if (v === null || v === '') return null;
-          if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(v) || !Number.isFinite(Date.parse(v))) throw new Error('Проверьте даты акции');
-          return new Date(v).toISOString();
-        };
-        const starts_at = parseDate(body.starts_at), ends_at = parseDate(body.ends_at);
-        if (starts_at && ends_at && Date.parse(starts_at) >= Date.parse(ends_at)) throw new Error('Окончание должно быть позже начала');
-        patch = { title, starts_at, ends_at, enabled: false };
-        for (const [k, max] of Object.entries({ rm: RUB.m, ry: RUB.y, m: STARS.m, y: STARS.y })) {
-          const v = body[k];
-          if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1 || v > max) throw new Error('Цена должна быть целым числом от 1 до обычной цены');
-          patch[k] = v;
-        }
-      } else {
-        if (typeof body.enabled !== 'boolean') throw new Error('Неверный статус акции');
-        if (body.enabled) {
-          const start = cur.starts_at || now.toISOString();
-          if (!cur.ends_at || Date.parse(cur.ends_at) <= Math.max(now.getTime(), Date.parse(start))) throw new Error('Укажите будущее время окончания акции');
-          if (cur.rm === RUB.m && cur.ry === RUB.y && cur.m === STARS.m && cur.y === STARS.y) throw new Error('Укажите хотя бы одну цену со скидкой');
-          patch = { enabled: true, starts_at: start };
-        } else patch = { enabled: false };
-      }
-      const { data, error } = await admin.from('pro_campaign').update({ ...patch, updated_at: now.toISOString() }).eq('singleton', true).eq('updated_at', cur.updated_at).select('*').maybeSingle();
-      if (error || !data) throw new Error('Не удалось сохранить. Обновите раздел.');
-      return aj({ ok: true, campaign: data });
-    }
+    if (act === 'campaign') return aj({ campaign: await campaignRead() });
+    if (act === 'campaign_save' || act === 'campaign_toggle') return aj({ ok: true, campaign: await campaignChange(act, body) });
     if (act === 'promos') {
       const { data: list } = await admin.from('promo_codes').select('*').order('created_at', { ascending: false });
       const { data: uses } = await admin.from('promo_uses').select('code, user_id, used_at').order('used_at', { ascending: false }).limit(500);
