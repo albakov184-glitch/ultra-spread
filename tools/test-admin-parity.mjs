@@ -1,0 +1,34 @@
+// Read-only isolated tests for expanded Telegram admin menus and the one-shot confirmation protocol.
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {readFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+const ts=(await import(process.env.TS_MODULE||'typescript')).default;
+const strip=(s)=>ts.transpileModule(s,{compilerOptions:{target:ts.ScriptTarget.ESNext,module:ts.ModuleKind.None}}).outputText;
+const bot=await readFile(new URL('../supabase/functions/telegram-bot/index.ts',import.meta.url),'utf8');
+const take=(a,b)=>{let i=bot.indexOf(a);assert.ok(i>=0,a);return bot.slice(i,bot.indexOf(b,i));};
+const kb=rows=>({inline_keyboard:rows}),esc=s=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+let state=new Map(),views=[],grants=0,notifies=0,saves=0;
+let storedUseful={on:true,btn:'Полезное',title:'Проекты',intro:'Описание',items:[]};
+const ctx=vm.createContext({ADMIN_ID:1,crypto:{randomUUID},esc,kb,show:async(...a)=>views.push(a),stSet:async(k,v)=>state.set(k,v),stGet:async(k,d)=>state.get(k)??d,stTake:async k=>{const v=state.get(k);state.delete(k);return v;},structuredClone,who:u=>'Test '+u.id,userById:async id=>({id}),giveDays:async()=>{grants++;return {until:'2030-01-01',notified:true}},date:v=>String(v),fmtText:esc,usefulCfg:async()=>storedUseful,usefulClean:v=>v,urlOk:u=>String(u).startsWith('https://'),PCODE:/^[a-z0-9_]{2,24}$/,partnerSave:async()=>{saves++}});
+vm.runInContext(strip(take('const adminBtn =','// Все аккаунты')+take('/* ---------- Расширенная админка Telegram:','async function adminCallback'),{mode:'transform'}),ctx);
+const cb=(a='',b='',c='')=>ctx.paCallback(1,null,a,b,c);
+await (async()=>{
+  await assert.rejects(ctx.paCallback(2,null,'export','',''));
+  const menu=vm.runInContext('MENU()',ctx).inline_keyboard.flat();
+  assert.ok(menu.some(x=>x.callback_data==='pa:partners:0'));assert.ok(menu.some(x=>x.callback_data==='pa:pays:all:0'));
+  await cb('ugive','user-1');assert.equal(state.get('await').kind,'pa');
+  const msg={chat:{id:1,type:'private'},from:{id:1},text:'12'};
+  await ctx.paInput(msg,state.get('await'));assert.equal(grants,0);
+  let nonce=state.get('pa:confirm').nonce;assert.equal(state.get('pa:confirm').args.days,12);
+  await cb('stats');await assert.rejects(cb('yes',nonce));assert.equal(grants,0);
+  await cb('ugive','user-1');await ctx.paInput(msg,state.get('await'));nonce=state.get('pa:confirm').nonce;
+  await cb('yes',nonce);assert.equal(grants,1);await assert.rejects(cb('yes',nonce));
+  await cb('ugive','user-1');await ctx.paInput({...msg,text:'0'},state.get('await'));assert.equal(grants,1);
+  const a=vm.runInContext('paPaymentKey({ts:"2026",amount:490,method:"sbp"})',ctx), b=vm.runInContext('paPaymentKey({ts:"2026",amount:299,method:"sbp"})',ctx);assert.notEqual(a,b);assert.equal(a.length,8);
+  await cb('uadd');await ctx.paInput({...msg,text:'Test | Открыть | http://invalid | Описание'},state.get('await'));assert.equal(state.get('pa:confirm'),null);
+  await ctx.paInput({...msg,text:'Test | Открыть | https://example.com | Описание'},state.get('await'));nonce=state.get('pa:confirm').nonce;assert.equal(storedUseful.items.length,0);
+  await cb('yes',nonce);assert.equal(state.get('useful').items.length,1);await assert.rejects(cb('yes',nonce));
+  await cb('pnew');await ctx.paInput({...msg,text:'part | Канал | 20 | Тест'},state.get('await'));nonce=state.get('pa:confirm').nonce;assert.equal(saves,0);await cb('yes',nonce);assert.equal(saves,1);
+  console.log('PASS parity routes, ownership, explicit custom grant, cancel/replay, payment fingerprint, useful URL and confirm, partner creation confirm');
+})();
