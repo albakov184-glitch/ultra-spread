@@ -18,6 +18,7 @@ const admin={
  },
  async rpc(name,args){calls.push([name,args]);if(name==='referral_begin'){pending={challenge_salt:args.p_salt,verified_at:null};return result(beginResult);}
  if(name==='referral_verify'){const init=calls.findLast(c=>c[0]==='referral_begin')[1];return result(args.p_hash===init.p_hash&&args.p_salt===init.p_salt?'ok':'wrong');}
+ if(name==='referral_resolve')return result(args.p_code==='a'.repeat(10)?'a'.repeat(32):null);
  if(name==='referral_link')return result('a'.repeat(32));if(name==='referral_stats')return result(stats);
  if(name==='referral_reconcile')return result({registrations:0,commissions:0});
  if(name==='referral_record_payout'){paidWrites++;return result({ok:true});}
@@ -36,7 +37,10 @@ const transpile=s=>ts.transpileModule(s,{compilerOptions:{target:ts.ScriptTarget
 const all=transpile(bot);assert.equal(all.diagnostics.filter(x=>x.category===ts.DiagnosticCategory.Error).length,0);
 vm.runInContext(transpile(source).outputText,context);
 const cb=(a='',b='')=>context.rfAdminCallback(1,null,a,b);
-assert.equal(await context.rfStart(10,'a'.repeat(32)),true);
+assert.equal(await context.rfStart(10,'x'.repeat(10)),false);
+assert.equal(await context.rfStart(10,'b'.repeat(10)),false);
+assert.equal(await context.rfStart(10,'a'.repeat(10)),true);
+assert.equal(calls.findLast(c=>c[0]==='referral_begin')[1].p_code,'a'.repeat(32));
 const begin=calls.findLast(c=>c[0]==='referral_begin')[1];assert.equal(begin.p_hash.length,64);assert.equal(begin.p_salt.length,32);assert.notEqual(begin.p_hash,capturedAnswer);
 assert.equal(await context.rfAnswer({from:{id:10},chat:{id:20},text:capturedAnswer}),false);
 assert.equal(await context.rfAnswer({from:{id:10},chat:{id:10},text:'AAAAAA'}),true);
@@ -50,7 +54,7 @@ assert.match(views.at(-1)[2],/Доступно к выплате/);
 assert.match(views.at(-1)[2],/Зарегистрировались/);
 assert.doesNotMatch(views.at(-1)[2],/r_aaaa|Комиссия платёжной/);
 assert.equal(views.at(-1)[3][0][0].text,'📤 Пригласить друга');
-await context.rfCabinet(10,12,'link');assert.match(views.at(-1)[2],/r_aaaa/);
+await context.rfCabinet(10,12,'link');assert.match(views.at(-1)[2],/r_aaaaaaaaaa<\/code>/);assert.doesNotMatch(views.at(-1)[2],/a{11}/);
 await context.rfCabinet(10,12,'rules');assert.match(views.at(-1)[2],/7 дней/);assert.match(views.at(-1)[2],/300 ₽/);
 await context.rfCabinet(10,12,'balance');assert.match(views.at(-1)[2],/К выплате сейчас/);assert.match(views.at(-1)[2],/В ожидании/);
 cfg.enabled=false;
