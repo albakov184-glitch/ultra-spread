@@ -722,13 +722,16 @@ async function botClicks(only?: string) {
 }
 
 // Итоги дня одному человеку. manual — по команде /itogi: присылаем, даже если итоги отключены, и отвечаем, когда сделок нет
-async function dailySend(userId: string, day: string, manual = false, back = false) {
+async function dailySend(userId: string, day: string, manual = false, back = false, mid?: number) {
   const { data: t } = await admin.from('tg_users').select('tg_id, daily_off').eq('user_id', userId).maybeSingle();
   if (!t?.tg_id || (t.daily_off && !manual)) return;
   const d = await daySummary(userId, day);
   const dateLong = new Date(Date.parse(day + 'T12:00:00+03:00')).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone: 'Europe/Moscow' });
   if (!d) {
-    if (manual) await tg('sendMessage', { chat_id: t.tg_id, text: `📊 Сегодня (${dateLong}) сделок пока нет.\n\nЗапишите сделку в P2Pro — итоги дня придут в 23:59.`, reply_markup: dayButtons(!!t.daily_off, back) });
+    const text=`📊 Сегодня (${dateLong}) сделок пока нет.\n\nЗапишите сделку в P2Pro — итоги дня придут в 23:59.`;
+    const markup=dayButtons(!!t.daily_off,back);
+    if(back && mid) return richCardEdit(t.tg_id,mid,text,markup);
+    if (manual) await tg('sendMessage', { chat_id: t.tg_id,text,reply_markup:markup });
     return;
   }
   const pro = isPro(await subOf(userId)), avg = d.profit / d.n, xr = d.rateOff ? null : await usdtRate();
@@ -752,6 +755,7 @@ async function dailySend(userId: string, day: string, manual = false, back = fal
       pair: d.pair ? `${d.pair[0]} · ${d.pair[1]} ${plural(d.pair[1], 'раз', 'раза', 'раз')}`.slice(0, 40) : '—' });
     png = new r.Resvg(svg, { font: { fontBuffers: r.fonts, defaultFontFamily: 'Onest', loadSystemFonts: false }, fitTo: { mode: 'width', value: 1080 } }).render().asPng();
   } catch (e) { console.error('day card', e); }
+  if(back && mid) return richCardEdit(t.tg_id,mid,text,dayButtons(!!t.daily_off,back),png,`P2Pro-${day}.png`);
   if (png) {
     const fd = new FormData();
     fd.append('chat_id', String(t.tg_id)); fd.append('caption', text); fd.append('parse_mode', 'HTML');
@@ -777,11 +781,14 @@ async function dailyFanout() {
   }
 }
 
-async function dailyToggle(cq: { id: string; data?: string; from: { id: number }; message?: { chat: { id: number }; message_id: number } }) {
+async function dailyToggle(cq: { id: string; data?: string; from: { id: number }; message?: { chat: { id: number }; message_id: number; rich_message?:unknown; reply_markup?:unknown } }) {
   const off = cq.data === 'doff';
   await admin.from('tg_users').update({ daily_off: off }).eq('tg_id', cq.from.id);
-  if (cq.message) await tg('editMessageReplyMarkup', { chat_id: cq.message.chat.id, message_id: cq.message.message_id, reply_markup: dayButtons(off, JSON.stringify((cq.message as { reply_markup?: unknown }).reply_markup ?? '').includes('my:back')) });
   await tg('answerCallbackQuery', { callback_query_id: cq.id, text: off ? 'Итоги дня больше не придут. Получить вручную: /itogi' : 'Итоги будут приходить каждый день в 23:59' });
+  if (cq.message?.rich_message && cq.message.chat.id===cq.from.id && JSON.stringify(cq.message.rich_message).includes('my:back')) {
+    const uid=await userOfTg(cq.from.id);
+    if(uid) await dailySend(uid,mskDay(Date.now()),true,true,cq.message.message_id);
+  } else if (cq.message) await tg('editMessageReplyMarkup', { chat_id: cq.message.chat.id, message_id: cq.message.message_id, reply_markup: dayButtons(off, JSON.stringify(cq.message.reply_markup ?? '').includes('my:back')) });
 }
 
 /* ---------- Курс USDT: история, уведомления (16-rate-gifts.sql) и карточка в канал ---------- */
@@ -846,7 +853,7 @@ function rateCardSvg(d: { when: string; rate: string; ch: number; hist: number[]
   <text x="${W - 100}" y="${H - 50}" text-anchor="end" font-family="Onest" font-weight="600" font-size="26" fill="#F2B54B">@P2ProAppBot</text></svg>`;
 }
 // Карточка курса: в канал (chat = CHANNEL) или владельцу для предпросмотра. Рисуется в отдельном запуске функции
-async function ratePost(chat: number | string, btn?: Btn, back = false) {
+async function ratePost(chat: number | string, btn?: Btn, back = false, mid?: number) {
   const main = await usdtRate(); if (!main) return false;
   const vals = await Promise.all(RP_FIATS.map(([c]) => fiatRate(c)));
   const { data: hist } = await admin.from('rate_history').select('usdt').gte('ts', new Date(Date.now() - DAY).toISOString()).order('ts');
@@ -861,6 +868,7 @@ async function ratePost(chat: number | string, btn?: Btn, back = false) {
     const r = await renderer();
     const svg = rateCardSvg({ when, rate: `${rub2(main.rate)} ₽`, ch: main.ch, hist: ((hist ?? []) as { usdt: number }[]).map((h) => +h.usdt), fiats });
     const png = new r.Resvg(svg, { font: { fontBuffers: r.fonts, defaultFontFamily: 'Onest', loadSystemFonts: false }, fitTo: { mode: 'width', value: 1080 } }).render().asPng();
+    if(back && mid && typeof chat==='number') return richCardEdit(chat,mid,caption,markup,png,'P2Pro-rate.png');
     const fd = new FormData();
     fd.append('chat_id', String(chat)); fd.append('caption', caption); fd.append('parse_mode', 'HTML'); fd.append('reply_markup', JSON.stringify(markup));
     fd.append('photo', new Blob([png], { type: 'image/png' }), 'P2Pro-rate.png');
@@ -868,6 +876,7 @@ async function ratePost(chat: number | string, btn?: Btn, back = false) {
     if (res?.ok) return true;
     console.error('rate post', res);
   } catch (e) { console.error('rate card', e); }
+  if(back && mid && typeof chat==='number') return richCardEdit(chat,mid,caption,markup);
   const t = await tg('sendMessage', { chat_id: chat, text: caption, parse_mode: 'HTML', reply_markup: markup });   // картинка не вышла — хотя бы текст
   return !!t?.ok;
 }
@@ -968,10 +977,11 @@ const richRows = (markup: unknown, icons = true): string | null => {
 function richHtml(text: string, markup: unknown, icons = true, banner = false, heading = true): string | null {
   const rows = richRows(markup, icons);
   if (!rows || !text || text.length > 3800 || /<\/?(?:pre|blockquote)(?:\s|>)/i.test(text)) return null;
-  const paras = text.split(/\n\n+/).map((part,i) => {
-    const title = heading && i === 0 && part.match(/^<b>([^<>]+)<\/b>$/);
-    return title ? '<h2>' + title[1] + '</h2>' : '<p>' + part.replace(/\n/g,'<br>') + '</p>';
-  }).join('');
+  // Telegram не рисует привычные пустые строки между отдельными <p>.
+  // Оставляем исходные переносы внутри абзаца как <br><br>.
+  const title = heading ? text.match(/^<b>([^<>]+)<\/b>\n\n+/) : null;
+  const body = title ? text.slice(title[0].length) : text;
+  const paras = (title ? '<h2>' + title[1] + '</h2>' : '') + '<p>' + body.replace(/\n/g,'<br>') + '</p>';
   return (banner ? `<img src="${APP}img/og.jpg"/>` : '') + paras + rows;
 }
 async function richSend(chatId: number, msgId: number | null, text: string, markup: unknown, banner = false, heading = true) {
@@ -988,6 +998,30 @@ async function richSend(chatId: number, msgId: number | null, text: string, mark
     if (simple && simple !== rich) r = await send(simple);
   }
   return r;
+}
+// Рисуем динамическое изображение прямо в редактируемом RichMessage.
+// Внешний файл прикладывается к multipart; никаких промежуточных сообщений.
+async function richCardEdit(chatId:number, mid:number, text:string, markup:unknown, png?:Uint8Array|null, fileName='P2Pro.png'):Promise<boolean> {
+  const html=richHtml(text,markup,true,false,false);
+  if(png && html) {
+    try {
+      const fd=new FormData();
+      fd.append('chat_id',String(chatId));fd.append('message_id',String(mid));
+      fd.append('reply_markup',JSON.stringify({inline_keyboard:[]}));
+      fd.append('rich_message',JSON.stringify({
+        html:'<img src="tg://photo?id=card"/>'+html,
+        media:[{id:'card',media:{type:'photo',media:'attach://card'}}]
+      }));
+      fd.append('card',new Blob([png],{type:'image/png'}),fileName);
+      const r=await fetch(`https://api.telegram.org/bot${TOKEN}/editMessageText`,{method:'POST',body:fd}).then(x=>x.json()).catch(()=>null);
+      if(r?.ok || /not modified/i.test(String(r?.description))) return true;
+      console.error('rich card edit',r?.description);
+    }catch(e){console.error('rich card',e);}
+  }
+  // Если клиент/сервер не принял картинку, сохранить хотя бы текст и новые
+  // кнопки в том же сообщении; старую карточку не удаляем и новую не посылаем.
+  const r=await richSend(chatId,mid,text,markup,false,false);
+  return !!r?.ok || /not modified/i.test(String(r?.description));
 }
 async function show(chatId: number, msgId: number | null, text: string, markup: unknown) {
   const body = { chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}) };
@@ -1688,15 +1722,27 @@ function welcomeHtml(t: Record<string, unknown>): string | null {
   return stack.length ? null : out;
 }
 // Кнопка «‹ Назад»: текстовый экран меняем обратно на приветствие, картинку (итоги дня, курс) удаляем и присылаем приветствие
-async function backToMenu(chat: number, mid: number | undefined, isText: boolean, tgId: number, rawName: string) {
-  if (mid && isText) for (const t of await welcomeTries(tgId, rawName)) {
-    const h = welcomeHtml(t);
-    if (h !== null) { const rr = await richSend(chat, mid, h, t.reply_markup, true, false); if (rr?.ok || /not modified/i.test(String(rr?.description))) return; }
-    const r = await tg('editMessageText', { chat_id: chat, message_id: mid, ...t });
-    if (r?.ok || /not modified/i.test(String(r?.description))) return;
+async function backToMenu(chat: number, mid: number | undefined, isText: boolean, tgId: number, rawName: string, wasRich = false) {
+  if(mid && isText) {
+    const tries=await welcomeTries(tgId,rawName);
+    // Сначала перебираем rich-варианты с сохранением эмодзи и отступов.
+    for(const t of tries) {
+      const h=welcomeHtml(t);
+      if(h!==null) {
+        const rr=await richSend(chat,mid,h,t.reply_markup,false,false);
+        if(rr?.ok || /not modified/i.test(String(rr?.description))) return;
+      }
+    }
+    // Старое обычное меню — резервный вариант; RichMessage не превращаем
+    // в обычное сообщение, если Telegram временно отклонил rich-редактирование.
+    if(!wasRich) for(const t of tries) {
+      const r=await tg('editMessageText',{chat_id:chat,message_id:mid,...t});
+      if(r?.ok || /not modified/i.test(String(r?.description))) return;
+    }
+    return;
   }
-  if (mid) await tg('deleteMessage', { chat_id: chat, message_id: mid });
-  await sendWelcome(chat, tgId, rawName);
+  if(mid) await tg('deleteMessage',{chat_id:chat,message_id:mid});
+  await sendWelcome(chat,tgId,rawName);
 }
 // Экран меню: меняем текущее сообщение на новый текст с кнопкой «‹ Назад». Не вышло (например, это картинка) — новое сообщение
 async function menuScreen(chat: number, mid: number | undefined, text: string, rows: Btn[][]) {
@@ -1715,7 +1761,7 @@ async function menuScreen(chat: number, mid: number | undefined, text: string, r
 async function sendWelcome(chat: number, tgId: number, rawName: string): Promise<{ ok: boolean; plain?: boolean }> {
   for (const [i, t] of (await welcomeTries(tgId, rawName)).entries()) {
     const h = welcomeHtml(t);
-    if (h !== null) { const rr = await richSend(chat, null, h, t.reply_markup, true, false); if (rr?.ok) return { ok: true, plain: i > 0 }; }
+    if (h !== null) { const rr = await richSend(chat, null, h, t.reply_markup, false, false); if (rr?.ok) return { ok: true, plain: i > 0 }; }
     const r = await tg('sendMessage', { chat_id: chat, ...t });
     if (r?.ok) return { ok: true, plain: i > 0 };
     if (/blocked|not found|deactivated/i.test(String(r?.description))) return { ok: false };   // человек закрыл бота — повторять незачем
@@ -1845,27 +1891,27 @@ async function myCallback(cq: { id: string; data?: string; from?: { id: number; 
   const tgId = cq.from?.id ?? 0, chat = cq.message?.chat.id ?? tgId, a = (cq.data ?? '').slice(3), mid = cq.message?.message_id;
   // Кнопки меню /start открывают экран в том же сообщении; «‹ Назад» возвращает приветствие
   const show = (text: string, rows: Btn[][] = []) => menuScreen(chat, mid, text, rows);
-  // Картинка (итоги дня, курс) не может заменить текст — присылаем её, а меню убираем, чтобы не было двух экранов
-  const drop = () => mid ? tg('deleteMessage', { chat_id: chat, message_id: mid }) : null;
+  // Карточки курса/дня теперь редактируются в том же RichMessage.
+  const editError=async(text:string)=>{if(mid) await richCardEdit(chat,mid,text,kb([[appBtn()],[BACK]]));};
   // Статистика кнопок меню (30-bot-clicks.sql): сколько раз и сколько разных людей нажали
   if (BOT_BTNS.includes(a) && tgId) background(admin.rpc('bot_click', { p_action: a, p_tg: tgId }).then(() => {}, () => {}));
-  if (a === 'back') { await tg('answerCallbackQuery', { callback_query_id: cq.id }); return backToMenu(chat, mid, (cq.message?.text !== undefined || cq.message?.rich_message !== undefined), tgId, cq.from?.first_name ?? ''); }
+  if (a === 'back') { await tg('answerCallbackQuery', { callback_query_id: cq.id }); return backToMenu(chat, mid, (cq.message?.text !== undefined || cq.message?.rich_message !== undefined), tgId, cq.from?.first_name ?? '', cq.message?.rich_message !== undefined); }
   // Карточку курса рисуем не чаще раза в 20 секунд на человека
   const busy = a === 'rate' && Date.now() - (rateAsked.get(tgId) ?? 0) < 20e3;
   await tg('answerCallbackQuery', { callback_query_id: cq.id, text: busy ? 'Карточка уже отправлена — курс обновится через минуту' : a === 'rate' ? 'Рисуем карточку курса…' : undefined });
   if (a === 'rate') {
     if (busy) return;
     rateAsked.set(tgId, Date.now());
-    const ok = await ratePost(chat, appBtn(), true);
-    if (!ok) return show('Не получилось получить курс с биржи — попробуйте через минуту.');
-    await drop(); return;
+    const ok = await ratePost(chat, appBtn(), true, mid);
+    if (!ok) return editError('Не получилось получить курс с биржи — попробуйте через минуту.');
+    return;
   }
   if (a === 'useful') {
     const m = usefulMsg(await usefulCfg()); return show(m.text, m.rows);
   }
   const uid = await userOfTg(tgId);
   if (!uid) return show('Сначала откройте P2Pro через Telegram — кнопка ниже. Это бесплатно.', [[appBtn()]]);
-  if (a === 'day') { if (dayBusy(tgId)) return; await dailySend(uid, mskDay(Date.now()), true, true); await drop(); return; }
+  if (a === 'day') { if (dayBusy(tgId)) return; const ok=await dailySend(uid,mskDay(Date.now()),true,true,mid); if(mid && !ok) await editError('Не получилось получить итоги дня — попробуйте чуть позже.'); return; }
   const s = await subOf(uid);
   if (a === 'month') {
     if (!isPro(s)) {
