@@ -70,7 +70,7 @@ quote={...base};r=await ctx.testStars({invoice:'m',expected_amount:350});assert.
 quote={...sale};r=await ctx.testStars({invoice:'m',gift:'friend',expected_amount:245});assert.equal(row.gift_to,FRIEND);
 n=tgCalls.length;r=await ctx.testStars({invoice:'m',expected_amount:350});assert.equal(r.o.error,'price_changed');assert.equal(tgCalls.length,n);
 console.log('PASS Stars locked quote, expiration, amount validation, gift, legacy invoices, no duplicate provider calls');
-const adminSource=take(bot,'async function adminApi(','Deno.serve(async (req)');
+const adminSource=take(bot,'type Campaign =','const CA_BASE =')+take(bot,'async function adminApi(','Deno.serve(async (req)');
 let cfg={title:'Sale',enabled:false,starts_at:null,ends_at:null,m:350,y:2650,rm:490,ry:3990,updated_at:'2026-12-27T22:00:00Z'},writes=0,owner=false;
 const adminMock={
  auth:{getUser:async()=>({data:{user:{id:UUID}}})},
