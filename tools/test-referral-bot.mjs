@@ -26,10 +26,10 @@ const admin={
  }
 };
 const kb=rows=>({inline_keyboard:rows}),esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-const context=vm.createContext({ADMIN_ID:1,TOKEN:'fake',SUPPORT:'https://t.me/support',SUB_GATE:false,admin,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto),subtle:webcrypto.subtle,randomUUID},
+const context=vm.createContext({ADMIN_ID:1,DAY:86400000,TOKEN:'fake',SUPPORT:'https://t.me/support',SUB_GATE:false,admin,crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto),subtle:webcrypto.subtle,randomUUID},
   TextEncoder,Uint8Array,Uint32Array,FormData,Blob,AbortSignal,console,esc,kb,appBtn:()=>({text:'Open',url:'https://example.invalid'}),adminBtn:(text,callback_data,style)=>({text,callback_data,style}),
   toMenu:()=>kb([]),show:async(...a)=>views.push(a),menuScreen:async(...a)=>views.push(a),send:async(...a)=>views.push(a),tg:async(...a)=>views.push(a),
-  stSet:async(k,v)=>state.set(k,v),stTake:async k=>{let v=state.get(k);state.delete(k);return v;},rowsAll:async()=>[],isSubscribed:async()=>true,subPrompt:async()=>{},sendWelcome:async(...a)=>views.push(['welcome',...a]),background:p=>p,
+  stGet:async(k,d)=>state.get(k)??d,stSet:async(k,v)=>state.set(k,v),stTake:async k=>{let v=state.get(k);state.delete(k);return v;},rowsAll:async()=>[],isSubscribed:async()=>true,subPrompt:async()=>{},sendWelcome:async(...a)=>views.push(['welcome',...a]),background:p=>p,
   renderer:async()=>({Resvg:class {constructor(svg){capturedAnswer=[...svg.matchAll(/font-size="75" fill="[^"]+">([A-Z2-9])<\/text>/g)].map(m=>m[1]).join('');assert.equal(capturedAnswer.length,6);}render(){return {asPng:()=>new Uint8Array([0x89,0x50,0x4e,0x47])};}},fonts:[]}),
   fetch:async(url,opt)=>{assert.match(url,/sendPhoto$/);assert.notEqual(opt.body.get('caption').includes(capturedAnswer),true);assert.ok(opt.body.get('photo'));return {json:async()=>({ok:true})};}
 });

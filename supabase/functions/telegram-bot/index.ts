@@ -1203,8 +1203,53 @@ async function rfRpc<T>(name:string,args:Record<string,unknown>={}):Promise<T>{
   if(error)throw new Error(error.message||'Ошибка сервера');
   return data as T;
 }
+// Only events after the feature was requested; previous test registrations are not replayed.
+const RF_NOTIFY_SINCE='2026-12-27T23:51:53.000Z';
+type RFEvent={key:string;tg:number;at:string;text:string};
+let rfNoticeRunning=false;
+let rfNoticeLast=0;
+async function rfNotifyOnce(event:RFEvent){
+  const key='rfn:'+event.key;
+  // The mute preference and claim are stored server-side. The unique key gives one winner
+  // even when separate bot invocations reconcile or deliver the same event simultaneously.
+  const muted=await admin.from('bot_state').select('value').eq('key','rfmute:'+event.tg).maybeSingle();
+  if(muted.error)throw new Error('referral notify preferences');
+  const claim=await admin.from('bot_state').insert({key,value:{state:muted.data?.value===true?'muted':'claimed'}});
+  if(claim.error?.code==='23505')return;
+  if(claim.error)throw new Error('referral notify claim');
+  if(muted.data?.value===true)return;
+  const r=await tg('sendMessage',{chat_id:event.tg,text:event.text,parse_mode:'HTML',reply_markup:kb([[{text:'🎁 Мои рефералы',callback_data:'my:ref'}]])});
+  if(r?.ok){await stSet(key,{state:'sent'});return;}
+  // Explicit Telegram rate limit/server rejection: known not delivered, retry on a subsequent tick.
+  // A lost network response is ambiguous; retain the claim rather than risk a duplicate.
+  if(r?.ok===false && (r.error_code===429 || Number(r.error_code)>=500)){await admin.from('bot_state').delete().eq('key',key);return;}
+  await stSet(key,{state:r?'rejected':'unknown'});
+}
+async function rfNotify(){
+  if(rfNoticeRunning||Date.now()-rfNoticeLast<5000)return;
+  rfNoticeRunning=true;rfNoticeLast=Date.now();
+  try{
+    const since=new Date(Math.max(Date.parse(RF_NOTIFY_SINCE),Date.now()-7*DAY)).toISOString();
+    type Invite={referee_tg:number;referrer_tg:number;verified_at:string|null;granted_at:string|null;pro_days:number};
+    type Comm={source:string;payment_id:string;referrer_tg:number;currency:string;commission:number;paid_at:string};
+    const [verified,registered,commissions]=await Promise.all([
+      rowsAll<Invite>('referral_invites','referee_tg,referrer_tg,verified_at,granted_at,pro_days','referee_tg',q=>q.gte('verified_at',since)),
+      rowsAll<Invite>('referral_invites','referee_tg,referrer_tg,verified_at,granted_at,pro_days','referee_tg',q=>q.gte('granted_at',since)),
+      rowsAll<Comm>('referral_commissions','source,payment_id,referrer_tg,currency,commission,paid_at','payment_id',q=>q.gte('paid_at',since).is('reversed_at',null).gt('commission',0).order('source'))
+    ]);
+    const events:RFEvent[]=[
+      ...verified.map(x=>({key:'verify:'+x.referee_tg,tg:Number(x.referrer_tg),at:x.verified_at!,text:'👥 <b>По вашей ссылке пришёл новый друг!</b>\n\nОн прошёл проверку. После регистрации в P2Pro приглашение будет засчитано.'})),
+      ...registered.map(x=>({key:'register:'+x.referee_tg,tg:Number(x.referrer_tg),at:x.granted_at!,text:`🎉 <b>Новый реферал зарегистрировался!</b>\n\n${x.pro_days>0?`Вам начислено <b>+${x.pro_days} дн. PRO</b>.`:'Приглашение засчитано.'}`})),
+      ...commissions.map(x=>({key:'pay:'+x.source+':'+x.payment_id,tg:Number(x.referrer_tg),at:x.paid_at,text:`💸 <b>Ваш реферал оформил PRO!</b>\n\nНачислено: <b>+${x.currency==='stars'?rfStars(x.commission):rfRub(x.commission)}</b>. Вознаграждение станет доступно через 7 дней после оплаты.`}))
+    ];
+    // Chronological processing, only recipient's own aggregate and no invitee identifying details.
+    events.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+    for(const ev of events)try{await rfNotifyOnce(ev);}catch(e){console.error('referral notice',String(e));}
+  }finally{rfNoticeRunning=false;}
+}
 async function rfReconcile(){
   await rfRpc('referral_reconcile').catch(e=>console.error('referral reconcile',String(e)));
+  background(rfNotify().catch(e=>console.error('referral notify',String(e))));
 }
 async function rfHash(code:string,salt:string){
   const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(salt+':'+code));
@@ -1278,6 +1323,7 @@ async function rfCabinet(tgId:number,mid:number|undefined,mode='home'){
   if(!c)return present('Реферальная программа пока недоступна.',[]);
   const code=await rfRpc<string|null>('referral_link',{p_tg:tgId});
   if(!code)return present(c.enabled?'Сначала откройте P2Pro и зарегистрируйтесь. После этого получите личную ссылку.':'Реферальная программа пока выключена.',c.enabled?[[appBtn()]]:[]);
+  if(mode==='mute'||mode==='unmute'){await stSet('rfmute:'+tgId,mode==='mute');mode='balance';}
   const link=rfLink(code);
   const share:Btn={text:'📤 Пригласить друга',style:'primary',url:'https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent('P2Pro — калькулятор и дневник P2P-сделок')};
   if(mode==='link')return present(`🔗 <b>Ваша ссылка</b>\n\nНажмите на ссылку, чтобы скопировать её, или отправьте другу кнопкой ниже.\n\n<code>${link}</code>`,[...(c.enabled?[[share]]:[]),back]);
@@ -1289,7 +1335,7 @@ async function rfCabinet(tgId:number,mid:number|undefined,mode='home'){
   const s=await rfRpc<RFStats>('referral_stats',{p_tg:tgId});
   const readyR=Number(s.rub)-Number(s.held_rub)-Number(s.paid_rub),readyS=Number(s.stars)-Number(s.held_stars)-Number(s.paid_stars);
   const avail=`${rfRub(Math.max(0,readyR))} · ${rfStars(Math.max(0,readyS))}`;
-  if(mode==='balance')return present(`💰 <b>Мои вознаграждения</b>\n\n<b>К выплате сейчас</b>\n<b>${avail}</b>\n\nВсего заработано: ${rfRub(s.rub)} · ${rfStars(s.stars)}\nВ ожидании (7 дней): ${rfRub(s.held_rub)} · ${rfStars(s.held_stars)}\nУже выплачено: ${rfRub(s.paid_rub)} · ${rfStars(s.paid_stars)}${readyR<0||readyS<0?'\nСумма скорректирована после возврата оплаты.':''}\n\n<b>Приглашения</b>\nПерешли: ${s.invited}\nЗарегистрировались: ${s.registered}\nОформили PRO: ${s.payers}\n\nДля выплаты напишите в поддержку.`,[[{text:'💬 Запросить выплату',url:SUPPORT,style:'primary'}],[{text:'🔄 Обновить',callback_data:'my:ref:balance'}],back]);
+  if(mode==='balance'){const muted=await stGet<boolean>('rfmute:'+tgId,false);return present(`💰 <b>Мои вознаграждения</b>\n\n<b>К выплате сейчас</b>\n<b>${avail}</b>\n\nВсего заработано: ${rfRub(s.rub)} · ${rfStars(s.stars)}\nВ ожидании (7 дней): ${rfRub(s.held_rub)} · ${rfStars(s.held_stars)}\nУже выплачено: ${rfRub(s.paid_rub)} · ${rfStars(s.paid_stars)}${readyR<0||readyS<0?'\nСумма скорректирована после возврата оплаты.':''}\n\n<b>Приглашения</b>\nПерешли: ${s.invited}\nЗарегистрировались: ${s.registered}\nОформили PRO: ${s.payers}\n\nДля выплаты напишите в поддержку.`,[[{text:'💬 Запросить выплату',url:SUPPORT,style:'primary'}],[{text:muted?'🔕 Включить уведомления':'🔔 Отключить уведомления',callback_data:muted?'my:ref:unmute':'my:ref:mute'}],[{text:'🔄 Обновить',callback_data:'my:ref:balance'}],back]);}
   const benefits=c.enabled?`🎁 <b>+${c.pro_days} дн. PRO</b> за каждого нового зарегистрированного друга\n💸 <b>${c.pct}%</b> от его покупок PRO.`:'Приём новых приглашений приостановлен. Уже заработанные бонусы сохраняются.';
   return present(`🎁 <b>Приглашайте друзей</b>\n\n${benefits}\n\n<b>Ваши результаты</b>\n👥 Зарегистрировались: <b>${s.registered}</b>\n⭐ Получено PRO: <b>+${s.days} дн.</b>\n💰 Доступно к выплате: <b>${avail}</b>`,[
     ...(c.enabled?[[share]]:[]),
@@ -2527,7 +2573,7 @@ async function myCallback(cq: { id: string; data?: string; from?: { id: number; 
     if (!ok) return editError('Не получилось получить курс с биржи — попробуйте через минуту.');
     return;
   }
-  if ((a==='ref'||/^ref:(link|balance|rules)$/.test(a)) && chat===tgId) return rfCabinet(tgId,mid,a.split(':')[1]||'home');
+  if ((a==='ref'||/^ref:(link|balance|rules|mute|unmute)$/.test(a)) && chat===tgId) return rfCabinet(tgId,mid,a.split(':')[1]||'home');
   if (a === 'useful') {
     const m = usefulMsg(await usefulCfg()); return show(m.text, m.rows);
   }
