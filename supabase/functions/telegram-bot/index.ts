@@ -1266,19 +1266,31 @@ async function rfAnswer(msg:Msg):Promise<boolean>{
   else return false;
   return true;
 }
-async function rfCabinet(tgId:number,mid:number|undefined){
+async function rfCabinet(tgId:number,mid:number|undefined,mode='home'){
   const c=await rfConfig();
   const present=(text:string,rows:Btn[][])=>menuScreen(tgId,mid,text,rows);
+  const back:Btn[]=[{text:'‹ К рефералам',callback_data:'my:ref'}];
   if(!c)return present('Реферальная программа пока недоступна.',[]);
   const code=await rfRpc<string|null>('referral_link',{p_tg:tgId});
-  if(!code)return present(c.enabled?'Сначала откройте приложение и создайте аккаунт, чтобы получить свою ссылку.':'Реферальная программа пока выключена.',c.enabled?[[appBtn()]]:[]);
+  if(!code)return present(c.enabled?'Сначала откройте P2Pro и зарегистрируйтесь. После этого получите личную ссылку.':'Реферальная программа пока выключена.',c.enabled?[[appBtn()]]:[]);
+  const link=rfLink(code);
+  const share:Btn={text:'📤 Пригласить друга',style:'primary',url:'https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent('P2Pro — калькулятор и дневник P2P-сделок')};
+  if(mode==='link')return present(`🔗 <b>Ваша ссылка</b>\n\nНажмите на ссылку, чтобы скопировать её, или отправьте другу кнопкой ниже.\n\n<code>${link}</code>`,[...(c.enabled?[[share]]:[]),back]);
+  if(mode==='rules'){
+    const example=rfRub(300*Number(c.pct)/100);
+    return present(`ℹ️ <b>Как это работает?</b>\n\n1. Отправьте другу свою ссылку.\n2. Друг должен быть новым пользователем, пройти проверку и открыть P2Pro.\n3. После регистрации вам начислится <b>+${c.pro_days} дн. PRO</b>.\n\nЕсли друг приобретёт PRO, вы получите <b>${c.pct}% от стоимости подписки</b>. Например, с оплаты 300 ₽ вам начислится ${example}.\n\nВознаграждение становится доступно через 7 дней. Для выплаты обратитесь в поддержку. Комиссия платёжной системы не учитывается; Stars округляются вниз. Возвраты отменяют начисления. Условия фиксируются при первом переходе друга.`,[back]);
+  }
   await rfReconcile();
   const s=await rfRpc<RFStats>('referral_stats',{p_tg:tgId});
   const readyR=Number(s.rub)-Number(s.held_rub)-Number(s.paid_rub),readyS=Number(s.stars)-Number(s.held_stars)-Number(s.paid_stars);
-  const link=rfLink(code);
-  const rules=c.enabled?`За каждого нового друга, который пройдёт проверку и зарегистрируется, начислим <b>${c.pro_days} дн. PRO</b>. Также <b>${c.pct}%</b> от его оплаченных подписок. Комиссия считается от цены подписки без комиссии платёжки, Stars округляются вниз. Условия фиксируются при первом переходе.`:'Новые приглашения приостановлены. Ранее принятые приглашения и заработанные бонусы сохраняются.';
-  return present(`🎁 <b>Приглашайте друзей в P2Pro</b>\n\n${rules}\n\n<b>Ваша ссылка</b>\n<code>${link}</code>\n\n<b>Моя статистика</b>\nПерешли: ${s.invited} · проверены: ${s.verified}\nЗарегистрировались: ${s.registered} · оплатили: ${s.payers}\nПолучено PRO: <b>+${s.days} дн.</b>\n\nНачислено: <b>${rfRub(s.rub)} · ${rfStars(s.stars)}</b>\nОжидает 7 дней: ${rfRub(s.held_rub)} · ${rfStars(s.held_stars)}\nВыплачено: ${rfRub(s.paid_rub)} · ${rfStars(s.paid_stars)}\nК выплате: <b>${rfRub(Math.max(0,readyR))} · ${rfStars(Math.max(0,readyS))}</b>${readyR<0||readyS<0?'\nУчтена корректировка после возврата платежа.':''}\n\nВыплаты вручную через поддержку. Возвраты не участвуют в вознаграждении.`,
-    [[{text:'📤 Поделиться ссылкой',url:'https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent('P2Pro — калькулятор и дневник P2P-сделок') ,style:'primary'}],[{text:'🔄 Обновить',callback_data:'my:ref'},{text:'💬 Выплаты',url:SUPPORT}]]);
+  const avail=`${rfRub(Math.max(0,readyR))} · ${rfStars(Math.max(0,readyS))}`;
+  if(mode==='balance')return present(`💰 <b>Мои вознаграждения</b>\n\n<b>К выплате сейчас</b>\n<b>${avail}</b>\n\nВсего заработано: ${rfRub(s.rub)} · ${rfStars(s.stars)}\nВ ожидании (7 дней): ${rfRub(s.held_rub)} · ${rfStars(s.held_stars)}\nУже выплачено: ${rfRub(s.paid_rub)} · ${rfStars(s.paid_stars)}${readyR<0||readyS<0?'\nСумма скорректирована после возврата оплаты.':''}\n\n<b>Приглашения</b>\nПерешли: ${s.invited}\nЗарегистрировались: ${s.registered}\nОформили PRO: ${s.payers}\n\nДля выплаты напишите в поддержку.`,[[{text:'💬 Запросить выплату',url:SUPPORT,style:'primary'}],[{text:'🔄 Обновить',callback_data:'my:ref:balance'}],back]);
+  const benefits=c.enabled?`🎁 <b>+${c.pro_days} дн. PRO</b> за каждого нового зарегистрированного друга\n💸 <b>${c.pct}%</b> от его покупок PRO.`:'Приём новых приглашений приостановлен. Уже заработанные бонусы сохраняются.';
+  return present(`🎁 <b>Приглашайте друзей</b>\n\n${benefits}\n\n<b>Ваши результаты</b>\n👥 Зарегистрировались: <b>${s.registered}</b>\n⭐ Получено PRO: <b>+${s.days} дн.</b>\n💰 Доступно к выплате: <b>${avail}</b>`,[
+    ...(c.enabled?[[share]]:[]),
+    [{text:'🔗 Моя ссылка',callback_data:'my:ref:link'},{text:'💰 Баланс',callback_data:'my:ref:balance'}],
+    [{text:'ℹ️ Как это работает',callback_data:'my:ref:rules'},{text:'🔄 Обновить',callback_data:'my:ref'}]
+  ]);
 }
 async function rfAdminView(chat:number,mid:number|null){
   const c=await rfConfig();
@@ -2510,7 +2522,7 @@ async function myCallback(cq: { id: string; data?: string; from?: { id: number; 
     if (!ok) return editError('Не получилось получить курс с биржи — попробуйте через минуту.');
     return;
   }
-  if (a === 'ref' && chat===tgId) return rfCabinet(tgId,mid);
+  if ((a==='ref'||/^ref:(link|balance|rules)$/.test(a)) && chat===tgId) return rfCabinet(tgId,mid,a.split(':')[1]||'home');
   if (a === 'useful') {
     const m = usefulMsg(await usefulCfg()); return show(m.text, m.rows);
   }
