@@ -1186,7 +1186,7 @@ async function campaignInput(chatId:number,text:string,key:string,version?:strin
 type RFConfig={enabled:boolean;pro_days:number;pct:number;updated_at:string};
 type RFStats={invited:number;verified:number;registered:number;days:number;payers:number;rub:number;stars:number;held_rub:number;held_stars:number;paid_rub:number;paid_stars:number};
 const RF_ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const rfLink=(code:string)=>'https://t.me/P2ProAppBot?start=r_'+code;
+const rfLink=(code:string)=>'https://t.me/P2ProAppBot?start=r_'+code.slice(0,10);
 const rfRub=(v:number)=>Number(v).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
 const rfStars=(v:number)=>Number(v).toLocaleString('ru-RU')+' ⭐';
 async function rfConfig():Promise<RFConfig|null>{
@@ -1231,7 +1231,12 @@ async function rfSendCaptcha(tgId:number,linkCode:string,answer:string){
   if(!out?.ok)throw new Error('captcha photo');
 }
 async function rfStart(tgId:number,linkCode:string):Promise<boolean>{
-  if(!Number.isSafeInteger(tgId)||tgId<=0||!(/^[a-f0-9]{32}$/).test(linkCode))return false;
+  if(!Number.isSafeInteger(tgId)||tgId<=0||!(/^(?:[a-f0-9]{10}|[a-f0-9]{32})$/).test(linkCode))return false;
+  // Old full URLs stay valid. Resolve short aliases to the same canonical code before CAPTCHA/attribution.
+  if(linkCode.length===10){
+    try{const full=await rfRpc<string|null>('referral_resolve',{p_code:linkCode});if(!full||!(/^[a-f0-9]{32}$/).test(full))return false;linkCode=full;}
+    catch(e){console.error('referral short code',e);return false;}
+  }
   const ans=Array.from(crypto.getRandomValues(new Uint8Array(6)),v=>RF_ALPHABET[v%RF_ALPHABET.length]).join('');
   const salt=crypto.randomUUID().replace(/-/g,'');
   const hash=await rfHash(ans,salt);
@@ -4305,7 +4310,7 @@ Deno.serve(async (req) => {
       }
       if (isAdmin(msg.from?.id) && await adminMessage(msg)) return new Response('ok');
       if(msg.from && SERVICE) {
-        const rm=text.trim().match(/^\/start r_([a-f0-9]{32})$/);
+        const rm=text.trim().match(/^\/start r_([a-f0-9]{10}|[a-f0-9]{32})$/);
         if(rm && await rfStart(msg.from.id,rm[1])) return new Response('ok');
         if(/^\/ref(@\w+)?$/i.test(text.trim())) {await rfCabinet(msg.from.id,undefined);return new Response('ok');}
         if(await rfAnswer(msg)) return new Response('ok');

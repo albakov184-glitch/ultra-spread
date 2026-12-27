@@ -21,6 +21,8 @@ const gift=await readFile(new URL('../supabase/08-admin.sql',import.meta.url),'u
 await db.exec(gift.slice(gift.indexOf('create or replace function public.admin_gift_pro')));
 await db.exec(sql);
 await db.exec(sql); // rerun is safe
+const short=await readFile(new URL('../supabase/35-short-referral-links.sql',import.meta.url),'utf8');
+await db.exec(short);
 const add=async(t,u)=>q('insert into public.tg_users(tg_id,user_id) values($1,$2)',[t,uuid(u)]);
 await add(10,10);await add(11,11);await add(12,12);
 assert.equal(await value('select public.referral_link(10)'),null);
@@ -28,6 +30,10 @@ await q('update public.referral_config set enabled=true');
 await db.exec('set role service_role');
 const link=await value('select public.referral_link(10)'),link2=await value('select public.referral_link(11)');
 assert.match(link,/^[a-f0-9]{32}$/);assert.equal(link,await value('select public.referral_link(10)'));assert.notEqual(link,link2);
+assert.equal(await value('select public.referral_resolve($1)',[link.slice(0,10)]),link);
+assert.equal(await value('select public.referral_resolve($1)',[link]),link);
+assert.equal(await value('select public.referral_resolve($1)',[link.slice(0,9)]),null);
+await assert.rejects(q("insert into public.referral_links(tg_id,user_id,code) values(99,$1,$2)",[uuid(99),link.slice(0,10)+'f'.repeat(22)]),/duplicate key/);
 const begin=(id,c=link)=>value('select public.referral_begin($1,$2,$3,$4)',[id,c,hash,salt]);
 const verify=(id,h=hash,s=salt)=>value('select public.referral_verify($1,$2,$3)',[id,h,s]);
 const recon=()=>value('select public.referral_reconcile()');
@@ -73,5 +79,6 @@ await assert.rejects(q('select public.referral_stats(10)'),/permission denied/);
 await db.exec('reset role; set role authenticated');
 await assert.rejects(q('select * from public.referral_config'),/permission denied/);
 await assert.rejects(q('select public.referral_link(10)'),/permission denied/);
+await assert.rejects(q('select public.referral_resolve($1)',[link.slice(0,10)]),/permission denied/);
 console.log('PASS referral DB: private grants, first attribution, CAPTCHA TTL/limits, self/partner/old exclusion, registration reward, snapshots, duplicate settlements, gifts, hold, refunds and payouts.');
 await db.close();
