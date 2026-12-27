@@ -1,0 +1,78 @@
+// Isolated Postgres-compatible test. No production connection, no real users/payments.
+// npm install --prefix /tmp/p2-pro-tests @electric-sql/pglite@0.6.4
+// PGLITE_MODULE=/tmp/p2-pro-tests/node_modules/@electric-sql/pglite/dist/index.js node tools/test-campaigns.mjs
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const { PGlite } = await import(process.env.PGLITE_MODULE || '@electric-sql/pglite');
+const db = new PGlite();
+const A='00000000-0000-4000-8000-000000000001', B='00000000-0000-4000-8000-000000000002', C='00000000-0000-4000-8000-000000000003';
+const migration=await readFile(new URL('../supabase/33-pro-campaigns.sql',import.meta.url),'utf8');
+const role = async (r,uid=A) => {await db.exec('reset role');await db.query("select set_config('request.jwt.claim.sub',$1,false)",[uid]);await db.exec('set role '+r);};
+const qry = async (s,params=[]) => (await db.query(s,params)).rows;
+const quote = async (uid=A,gift=false) => (await qry('select public.pro_prices($1,$2) p',[uid,gift]))[0].p;
+const prices = ({m,y,rm,ry})=>({m,y,rm,ry});
+const base={m:350,y:2650,rm:490,ry:3990};
+const sale={m:245,y:1855,rm:343,ry:2793};
+await db.exec(`
+create role anon;
+create role authenticated;
+create role service_role bypassrls;
+create schema auth;
+create table auth.users(id uuid primary key);
+create function auth.uid() returns uuid language sql stable as $$
+select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+grant usage on schema auth to anon,authenticated,service_role;
+grant execute on function auth.uid() to anon,authenticated,service_role;
+create table public.custom_prices (user_id uuid primary key references auth.users(id), m integer not null, y integer not null, rm integer, ry integer, once boolean not null default false);
+alter table public.custom_prices enable row level security;
+create policy own on public.custom_prices for select to authenticated using(auth.uid()=user_id);
+grant select on public.custom_prices to authenticated,service_role;
+insert into auth.users values ('${A}'),('${B}'),('${C}');
+insert into public.custom_prices values ('${A}',300,2400,420,3200,false),('${B}',175,1325,245,1995,true);
+`);
+await db.exec(migration);
+await db.exec(migration); // idempotent install
+await role('service_role');
+assert.deepEqual(prices(await quote(C)),base);
+assert.equal((await quote(C)).campaign,null);
+assert.deepEqual(prices(await quote(A)),{m:300,y:2400,rm:420,ry:3200});
+assert.deepEqual(prices(await quote(B,true)),base);
+console.log('PASS disabled: base, personal, gift exclusions unchanged');
+await qry(`update pro_campaign set title='Test sale',rm=343,ry=2793,m=245,y=1855, starts_at=now()+interval '1 hour', ends_at=now()+interval '1 day', enabled=true`);
+assert.deepEqual(prices(await quote(C)),base);
+await role('anon','');
+assert.equal((await qry('select pro_active_campaign() c'))[0].c,null);
+assert.equal((await qry('select * from pro_campaign')).length,0);
+await assert.rejects(qry('select pro_prices()'));
+await assert.rejects(qry('update pro_campaign set enabled=false'));
+console.log('PASS planned sale private until start; anon cannot mutate');
+await role('service_role');
+await qry("update pro_campaign set starts_at=now()-interval '1 hour'");
+assert.deepEqual(prices(await quote(C)),sale);
+assert.deepEqual(prices(await quote(A)),sale);
+assert.deepEqual(prices(await quote(B)),{m:175,y:1325,rm:245,ry:1995});
+assert.deepEqual(prices(await quote(B,true)),sale);
+await role('authenticated',B);
+assert.deepEqual(prices(await quote(null)),{m:175,y:1325,rm:245,ry:1995});
+assert.deepEqual(prices(await quote(null,true)),sale);
+await assert.rejects(quote(A));
+await assert.rejects(qry('update pro_campaign set enabled=false'));
+await assert.rejects(qry('select * from pro_star_quotes'));
+await role('anon','');
+assert.equal((await qry('select pro_active_campaign() c'))[0].c.rm,343);
+console.log('PASS active: all 4 prices, personal minimum, gift, RLS');
+await role('service_role');
+const saved=(await qry("insert into pro_star_quotes(payer_id,period,amount) values ($1,'m',245) returning id,amount,expires_at",[B]))[0];
+assert.equal(saved.amount,245);
+await qry('update pro_campaign set enabled=false');
+assert.deepEqual(prices(await quote(C)),base);
+assert.equal((await qry('select amount from pro_star_quotes where id=$1',[saved.id]))[0].amount,245);
+await qry("update pro_campaign set enabled=true, starts_at=now()-interval '2 hours', ends_at=now()-interval '1 hour'");
+assert.deepEqual(prices(await quote(C)),base);
+assert.equal((await quote(C)).campaign,null);
+await assert.rejects(qry('update pro_campaign set rm=0'));
+await assert.rejects(qry('update pro_campaign set rm=491'));
+await assert.rejects(qry('update pro_campaign set ends_at=null'));
+console.log('PASS disabled/expired: old quote retained, invalid prices/dates rejected');
+await db.close();
+console.log('PASS 4 scenario groups; no live data');

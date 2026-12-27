@@ -71,8 +71,8 @@
       </div>
       <div class="plan pro">
         <h3>PRO</h3>
-        <div class="price">490 ₽ <small>в месяц</small></div>
-        <div class="alt">или 3 990 ₽ в год (≈ 333 ₽ в месяц)<br>В Telegram: 350 ⭐ в месяц или 2 650 ⭐ в год</div>
+        <div class="price" id="campaignPrice">490 ₽ <small>в месяц</small></div>
+        <div class="alt" id="campaignAlt">или 3 990 ₽ в год (≈ 333 ₽ в месяц)<br>В Telegram: 350 ⭐ в месяц или 2 650 ⭐ в год</div><p id="campaignName" hidden style="color:#F2B54B;font-weight:700"></p>
         <ul>
           <li>Всё, что в Free</li>
           <li>Сделок без ограничений</li>
@@ -116,5 +116,22 @@
 
   <footer>© 2026 P2Pro · pay · рау</footer>
 </main>
+<script>
+(async function refreshCampaign(){
+  try {
+    const r = await fetch('https://liddntvlxlupwfhpuwnp.supabase.co/rest/v1/rpc/pro_active_campaign',{method:'POST',headers:{apikey:'sb_publishable_hY4TW4KD0KO_mNgNKWqIVw_9cyAgDj3','Content-Type':'application/json'},body:'{}'});
+    const c = r.ok ? await r.json() : null, active = c?.enabled && Date.parse(c.starts_at) <= Date.now() && Date.parse(c.ends_at) > Date.now();
+    const nf = new Intl.NumberFormat('ru-RU'), el = document.getElementById('campaignPrice'), alt = document.getElementById('campaignAlt'), name = document.getElementById('campaignName');
+    if (active && ['rm','ry','m','y'].every(k=>Number.isSafeInteger(c[k])&&c[k]>0)) {
+      el.innerHTML = '<s style="font-size:16px;color:#8691A2">490 ₽</s> '+nf.format(c.rm)+' ₽ <small>в месяц</small>';
+      alt.innerHTML = 'или '+nf.format(c.ry)+' ₽ в год<br>В Telegram: '+nf.format(c.m)+' ⭐ в месяц или '+nf.format(c.y)+' ⭐ в год';
+      name.textContent = c.title+' · до '+new Date(c.ends_at).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})+' МСК'; name.hidden=false;
+    } else {
+      el.innerHTML='490 ₽ <small>в месяц</small>'; alt.innerHTML='или 3 990 ₽ в год (≈ 333 ₽ в месяц)<br>В Telegram: 350 ⭐ в месяц или 2 650 ⭐ в год'; name.hidden=true;
+    }
+  } catch(e) {}
+  setTimeout(refreshCampaign,60000);
+})();
+</script>
 </body>
 </html>

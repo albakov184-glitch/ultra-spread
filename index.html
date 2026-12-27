@@ -2849,15 +2849,51 @@ const PAY_SOON = true;
 // Персональная цена в звёздах (задаёт владелец в админке бота). Подгружается при открытии окна оплаты
 // и в рублях (rm, ry — для оплаты на сайте; пусто — обычная цена)
 const RUB = { m: 490, y: 3990 };   // такие же — в функции telegram-auth
-let myStars = { ...STARS }, myRub = { ...RUB }, myOnce = false;   // myOnce — скидка по промокоду, только на свою первую покупку (не на подарки)
-async function loadMyStars() {
-  if (!sb || !me()) return;
+let myStars = { ...STARS }, myRub = { ...RUB }, myCampaign = null, checkoutPriceReady = false, priceRun = 0;
+const validProPrices = d => d && ['m','y','rm','ry'].every(k => Number.isSafeInteger(d[k]) && d[k] > 0);
+const campaignAt = d => d?.enabled && Date.parse(d.starts_at) <= Date.now() && Date.parse(d.ends_at) > Date.now() ? d : null;
+function campaignLabel(c) {
+  const until = new Date(c.ends_at).toLocaleString('ru-RU',{ timeZone:'Europe/Moscow',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit' });
+  return esc(c.title) + ' · до ' + esc(until) + ' МСК';
+}
+async function loadMyStars(gift = false) {
+  const run = ++priceRun;
+  if (!sb || !me()) return false;
   try {
-    const { data, error } = await sb.from('custom_prices').select('m, y, rm, ry, once').maybeSingle();
-    if (error) return;
-    myOnce = !!data?.once;
-    myStars = data ? { m: data.m, y: data.y } : { ...STARS };
-    myRub = { m: data?.rm || RUB.m, y: data?.ry || RUB.y };
+    let { data, error } = await sb.rpc('pro_prices',{ p_gift: !!gift });
+    // Старый сервер до установки миграции: сохраняем прежний способ чтения цены.
+    if (error?.code === 'PGRST202' || error?.code === '42883') {
+      const r = await sb.from('custom_prices').select('m, y, rm, ry, once').maybeSingle();
+      if (r.error) return false;
+      const cp = gift && r.data?.once ? null : r.data;
+      data = { m: cp?.m || STARS.m, y: cp?.y || STARS.y, rm: cp?.rm || RUB.m, ry: cp?.ry || RUB.y, campaign: null };
+      error = null;
+    }
+    if (run !== priceRun || error || !validProPrices(data)) return false;
+    myStars = { m:data.m,y:data.y }; myRub = { m:data.rm,y:data.ry }; myCampaign = campaignAt(data.campaign);
+    return true;
+  } catch (e) { return false; }
+}
+async function refreshCheckoutPrices() {
+  const b = $('payBtn'); if (!b) return;
+  checkoutPriceReady = false; b.disabled = true; b.textContent = 'Проверяем цену…';
+  if ($('payPlans')) $('payPlans').innerHTML = '<div class="pw-why">Загружаем актуальные цены…</div>';
+  if ($('payCampaign')) $('payCampaign').hidden = true;
+  const ok = await loadMyStars(!!$('gfNick'));
+  if ($('payBtn') !== b) return;
+  checkoutPriceReady = ok; b.disabled = false; payRefresh();
+  if (!ok) toast('Не удалось получить цену. Нажмите, чтобы повторить.');
+}
+async function refreshPublicCampaign() {
+  const card = $('ldProPrice'); if (!card || !sb) return;
+  try {
+    const { data,error } = await sb.rpc('pro_active_campaign');
+    if ($('ldProPrice') !== card) return;
+    const c = error ? null : campaignAt(data);
+    card.innerHTML = c ? `<s style="font-size:20px;color:#9AA4B4">490 ₽</s> ${nf0.format(c.rm)} ₽ <small>/ месяц</small>` : '490 ₽ <small>/ месяц</small>';
+    $('ldProAlt').textContent = c ? `или ${nf0.format(c.ry)} ₽ в год · ${nf0.format(c.m)} ⭐ в Telegram` : 'или 3 990 ₽ в год · 350 ⭐ в Telegram';
+    $('ldCampaign').hidden = !c;
+    $('ldCampaign').innerHTML = c ? '🎁 ' + campaignLabel(c) : '';
   } catch (e) {}
 }
 // Скидка за год к 12 месяцам. Нет скидки (персональная цена за месяц) — значок не показываем
@@ -2878,6 +2914,7 @@ const PW_WHY = { hist: 'Вся история сделок — в PRO. В Free �
 // В Telegram два способа: звёзды и крипта (цены в рублях, как на сайте)
 const payStars = () => inTelegram() && payMethod === 'stars';
 const payLabel = () => {
+  if (!checkoutPriceReady) return 'Обновить цену';
   const sum = payStars() ? `${nf0.format(myStars[payPeriod])} ⭐` : `${nf0.format(myRub[payPeriod])} ₽`;
   return payGift && $('gfNick') ? `Подарить @${payGift} · ${sum}` : $('gfNick') ? `Найти друга · ${sum}` : `Оплатить ${sum}`;
 };
@@ -2887,26 +2924,26 @@ const payHint = () => payStars() ? `${payIcon('stars', 16)}Оплата звёз
   : `${payIcon('crypto', 16)}Оплата криптовалютой: USDT и другие монеты, сумма пересчитывается по курсу`;
 // Перерисовать цены и кнопку после смены способа оплаты или загрузки персональной цены
 function payRefresh() {
-  if ($('payPlans')) $('payPlans').innerHTML = payStars() ? starsPlans() : rubPlans();
+  if ($('payPlans')) $('payPlans').innerHTML = checkoutPriceReady ? (payStars() ? starsPlans() : rubPlans()) : '<div class="pw-why">Не удалось проверить цену. Нажмите «Обновить цену».</div>';
   if ($('payHint')) $('payHint').innerHTML = payHint();
+  const c = $('payCampaign'); if (c) { c.hidden = !myCampaign || !checkoutPriceReady; c.innerHTML = myCampaign && checkoutPriceReady ? '🎁 ' + campaignLabel(myCampaign) : ''; }
   if ($('payBtn') && !$('payBtn').disabled) $('payBtn').textContent = payLabel();
 }
 // Подарок другу: тот же выбор срока и способа оплаты, плюс ник получателя. Сервер проверяет ник (gift_find)
 let payGift = '';
 function giftSheet() {
   payGift = ''; payPeriod = 'm'; payMethod = 'sbp';
-  // Подарок — всегда по обычной цене, если скидка у человека только по промокоду
-  const giftPrices = () => { if (myOnce) { myStars = { ...STARS }; myRub = { ...RUB }; } };
-  giftPrices();
+  checkoutPriceReady = false;
   const M = inTelegram() ? [['sbp', 'СБП'], ['card', 'Карта'], ['stars', 'Звёзды'], ['crypto', 'Криптовалюта']] : [['sbp', 'СБП'], ['card', 'Карта'], ['crypto', 'Криптовалюта']];
   sheet(`<div class="pw-hero"><div class="pw-badge">🎁</div><h3>Подарить PRO</h3><span class="muted small">Друг получит PRO и сообщение от бота @P2ProAppBot</span></div>
     <label class="field"><span>Ник друга в Telegram</span><div class="inp text"><input id="gfNick" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="@username"></div></label>
     <span class="muted small" id="gfWho">Друг должен хотя бы раз открыть P2Pro через Telegram — так мы его найдём</span>
+    <div class="pw-why" id="payCampaign" hidden></div>
     <div class="pw-plans" id="payPlans">${payStars() ? starsPlans() : rubPlans()}</div>
     <span class="label">Способ оплаты</span>
     <div class="chips pay-chips${M.length > 3 ? ' g4' : ''}" style="flex-wrap:wrap">${M.map(([k, l]) => `<button class="chip pay-chip ${k === payMethod ? 'on' : ''}" data-pay="${k}">${payIcon(k, 16)}${l}</button>`).join('')}</div>
     <button class="btn primary pw-go" id="payBtn">${payLabel()}</button>`);
-  loadMyStars().then(() => { giftPrices(); payRefresh(); });
+  refreshCheckoutPrices();
 }
 // Проверяем ник у сервера и показываем, кто получит подарок
 async function giftCheck() {
@@ -2926,7 +2963,7 @@ async function giftCheck() {
 const giftDone = () => { sheet(`<div class="pw-hero"><div class="pw-badge">🎁</div><h3>Подарок отправлен!</h3>
   <p>@${esc(payGift)} получил PRO — мы сообщили ему в боте. Спасибо!</p></div><button class="btn primary" data-close>Отлично</button>`); confetti(); };
 function openPlans(why) {
-  payGift = '';
+  payGift = ''; checkoutPriceReady = false;
   if (S.settings.pro && why !== 'renew') return showSub();
   if (why !== 'end') payPeriod = why === 'renew' ? 'y' : 'm';
   const F = PRO_FEATS;
@@ -2936,6 +2973,7 @@ function openPlans(why) {
     ${why === 'renew' ? `<div class="pw-why">PRO активен до ${fmtLong(S.settings.proUntil)} — новый срок добавится к текущему</div>` : PW_WHY[why] ? `<div class="pw-why">${PW_WHY[why]}</div>` : ''}
     <ul class="pw-list">${F.map(([i, t], k) => `<li style="animation-delay:${.12 + k * .07}s"><i>${i}</i>${t}</li>`).join('')}</ul>
     ${trialAvail() ? '<button class="trial-cta" data-trial><b>🎁 Сначала 7 дней бесплатно</b><span>Без оплаты. Потом решите, оставлять ли PRO</span></button>' : ''}
+    <div class="pw-why" id="payCampaign" hidden></div>
     <div class="pw-plans" id="payPlans">${payStars() ? starsPlans() : rubPlans()}</div>
     <span class="label">Способ оплаты</span>
     <div class="chips pay-chips${M.length > 3 ? ' g4' : ''}" style="flex-wrap:wrap">${M.map(([k, l]) => `<button class="chip pay-chip ${k === payMethod ? 'on' : ''}" data-pay="${k}">${payIcon(k, 16)}${l}</button>`).join('')}</div>
@@ -2943,7 +2981,7 @@ function openPlans(why) {
     <button class="btn primary pw-go" id="payBtn">${payLabel()}</button>
     <button class="btn" id="giftOpen">🎁 Подарить PRO другу</button>`);
   // Персональная цена могла поменяться — перечитываем и перерисовываем цены
-  loadMyStars().then(payRefresh);
+  refreshCheckoutPrices();
 }
 const showCheckout = () => openPlans();
 
@@ -2955,13 +2993,15 @@ async function starsPay() {
   if (!sb || !me()) return toast('Войдите в аккаунт, чтобы оплатить');
   const btn = $('payBtn'); if (!btn || btn.disabled) return;
   btn.disabled = true; btn.textContent = 'Открываем оплату…';
-  let link = '';
+  let link = '', res = {};
   try {
     const token = (await sb.auth.getSession()).data?.session?.access_token;
-    const r = await tgAuthCall({ initData: tg.initData || TG_INIT, invoice: payPeriod, access_token: token, ...(payGift ? { gift: payGift } : {}) });
-    link = (await r.json().catch(() => ({}))).link || '';
+    const r = await tgAuthCall({ initData: tg.initData || TG_INIT, invoice: payPeriod, access_token: token, expected_amount: myStars[payPeriod], ...(payGift ? { gift: payGift } : {}) });
+    res = await r.json().catch(() => ({})); link = res.link || '';
   } catch (e) {}
   if ($('payBtn') === btn) { btn.disabled = false; btn.textContent = payLabel(); }
+  if (res.error === 'price_changed') { await refreshCheckoutPrices(); return toast('Цена изменилась. Проверьте сумму и нажмите ещё раз.'); }
+  if (res.error === 'price_unavailable') { await refreshCheckoutPrices(); return toast('Не удалось проверить цену. Попробуйте позже.'); }
   if (!link) return toast('Не получилось открыть оплату. Проверьте интернет и попробуйте ещё раз');
   const before = S.settings.proUntil || 0;
   tg.openInvoice(link, async status => {
@@ -2992,11 +3032,12 @@ async function cryptoPay(kind = 'crypto') {
   let res = {};
   try {
     const token = (await sb.auth.getSession()).data?.session?.access_token;
-    const r = await tgAuthCall({ pl_invoice: payPeriod, access_token: token, ...(card ? { card: true } : {}), ...(!sbp ? { crypto: true } : {}), ...(payGift ? { gift: payGift } : {}), ...(inTelegram() ? { tg: true } : {}) });
+    const r = await tgAuthCall({ pl_invoice: payPeriod, access_token: token, expected_amount: myRub[payPeriod], ...(card ? { card: true } : {}), ...(!sbp ? { crypto: true } : {}), ...(payGift ? { gift: payGift } : {}), ...(inTelegram() ? { tg: true } : {}) });
     res = await r.json().catch(() => ({ error: 'http ' + r.status }));
   } catch (e) { res = { error: e?.name === 'TimeoutError' ? 'timeout' : 'network', detail: e?.name === 'TimeoutError' ? 'сервер не ответил за 45 секунд' : String(e?.message || e).slice(0, 100) }; }
   if ($('payBtn') === btn) { btn.disabled = false; btn.textContent = payLabel(); }
   if (res.error === 'blocked') return blockedScreen();
+  if (res.error === 'price_changed') { await refreshCheckoutPrices(); return toast('Цена изменилась. Проверьте сумму и нажмите ещё раз.'); }
   // Причина от сервера — в окне, а не во всплывашке: её можно спокойно прочитать и прислать в поддержку
   // Оплата криптой не прошла на стороне платёжки — не пугаем кодом ошибки, предлагаем другой способ
   if (res.error === 'crypto_off' || res.error === 'xr_down') return sheet(`<div class="pw-hero"><div class="pw-badge">🛠</div><h3>Оплата криптой временно недоступна</h3>
@@ -3006,7 +3047,7 @@ async function cryptoPay(kind = 'crypto') {
     <p>Попробуйте ещё раз чуть позже. Если не получится — пришлите этот экран в поддержку @MVSR_P2P.</p>
     <p class="muted small" style="word-break:break-word">Код: ${esc(res.error)}${res.detail ? ' · ' + esc(res.detail) : ''}</p></div><button class="btn primary" data-close>Понятно</button>`);
   if (!res.link) return toast('Не получилось выставить счёт. Проверьте интернет и попробуйте ещё раз');
-  const before = S.settings.proUntil || 0, price = `${nf0.format(myRub[payPeriod])} ₽ · ${payPeriod === 'y' ? 'год' : 'месяц'}`;
+  const before = S.settings.proUntil || 0, price = `${nf0.format(Number.isSafeInteger(res.amount) ? res.amount : myRub[payPeriod])} ₽ · ${payPeriod === 'y' ? 'год' : 'месяц'}`;
   // Ссылку открывает сам человек кнопкой: так её не заблокирует браузер (всплывающие окна после ожидания запрещены)
   sheet(`<div class="pay-proc" id="xrWait" role="status" aria-live="polite"><div class="pp-ring"><svg class="pp-svg" viewBox="0 0 120 120"><circle class="pp-track" cx="60" cy="60" r="52"/><circle class="pp-arc" cx="60" cy="60" r="52" style="stroke-dashoffset:110"/></svg>
       <div class="pp-icon">${payIcon(kind, 44)}</div></div><h3>Счёт готов</h3><span class="muted small">${price}${res.usdt ? ' = ' + esc(res.usdt) + ' USDT' : ''}</span>
@@ -3036,6 +3077,7 @@ function xrOpen(tgLink, web) {
 }
 // Демо-обработка платежа: кольцо заполняется, шаги отмечаются галочками, в конце — PRO и конфетти
 async function payProcess() {
+  if (!checkoutPriceReady) return refreshCheckoutPrices();
   // Подарок: первое нажатие только находит друга и показывает его, оплата — вторым нажатием
   if ($('gfNick') && (!payGift || payGift.toLowerCase() !== $('gfNick').value.trim().replace(/^@/, '').toLowerCase())) { await giftCheck(); if ($('payBtn')) $('payBtn').textContent = payLabel(); return; }
   if (!$('gfNick')) payGift = '';
@@ -3251,6 +3293,7 @@ function navBadge() {
 function show(tab) {
   const from = TABS.indexOf(current), to = TABS.indexOf(tab), changed = from !== to;
   current = tab;
+  if (tab === 'prof' && !$('payBtn')) loadMyStars().then(ok => { if (ok && current === 'prof' && $('plansInline')) $('plansInline').innerHTML = plansHtml(); });
   TABS.forEach(k => $('tab-' + k).hidden = k !== tab);
   document.querySelectorAll('.nav button').forEach(b => {
     b.classList.toggle('on', b.dataset.tab === tab);
@@ -4516,7 +4559,7 @@ const FAQ = [['Нужно ли давать доступ к бирже или AP
     <div class="ld-steps rv">${S3.map(([b, t], k) => `<div class="ld-step rv" style="--i:${k}"><div class="ld-n">${k + 1}</div><b>${b}</b><p>${t}</p></div>`).join('')}</div></div>
   <div class="ld-w ld-sec" id="ldPrice"><div class="ld-st rv">Тарифы</div><div class="ld-ss rv" style="--i:1">PRO можно попробовать 7 дней бесплатно</div>
     <div class="ld-price"><div class="ld-pl rv"><h3>Free</h3><div class="ld-pr">0 ₽</div><ul>${li(['Калькулятор: сделка, круг, треугольник', 'Подбор курса и курс USDT', 'До 15 сделок в месяц', 'История и аналитика за 7 дней', 'Итоги дня в боте'])}</ul><a class="ld-b2" href="${BOT_URL}" target="_blank" rel="noopener">Начать бесплатно</a></div>
-    <div class="ld-pl pro rv" style="--i:1"><h3>PRO</h3><div class="ld-pr">490 ₽ <small>/ месяц</small></div><span style="color:#9AA4B4">или 3 990 ₽ в год · 350 ⭐ в Telegram</span><span class="ld-badge">🎁 7 дней бесплатно</span><ul>${li(['Сделок без ограничений', 'Вся история и аналитика', 'Календарь прибыли и связки', 'Контрагенты и чёрный список', 'График и уведомления о курсе', 'Excel и карточки без водяного знака'])}</ul><a class="ld-b1" href="${BOT_URL}" target="_blank" rel="noopener">Попробовать бесплатно</a></div></div></div>
+    <div class="ld-pl pro rv" style="--i:1"><h3>PRO</h3><div class="ld-pr" id="ldProPrice">490 ₽ <small>/ месяц</small></div><span id="ldProAlt" style="color:#9AA4B4">или 3 990 ₽ в год · 350 ⭐ в Telegram</span><span class="ld-badge" id="ldCampaign" hidden></span><span class="ld-badge">🎁 7 дней бесплатно</span><ul>${li(['Сделок без ограничений', 'Вся история и аналитика', 'Календарь прибыли и связки', 'Контрагенты и чёрный список', 'График и уведомления о курсе', 'Excel и карточки без водяного знака'])}</ul><a class="ld-b1" href="${BOT_URL}" target="_blank" rel="noopener">Попробовать бесплатно</a></div></div></div>
   <div class="ld-w ld-sec" id="ldFaq"><div class="ld-st rv">Частые вопросы</div>
     <div class="ld-faq">${FAQ.map(([q, a], k) => `<div class="ld-q rv" style="--i:${k % 4}"><button aria-expanded="false">${q}<i aria-hidden="true"></i></button><div><p>${a}</p></div></div>`).join('')}</div>
     <div class="ld-ss rv" style="margin-top:34px">Не нашли ответ? Напишите нам</div>
@@ -4527,6 +4570,7 @@ const FAQ = [['Нужно ли давать доступ к бирже или AP
     <nav><a href="tariffs.html" target="_blank" rel="noopener">Тарифы</a><a href="legal.html#terms" target="_blank" rel="noopener">Оферта</a><a href="legal.html#privacy" target="_blank" rel="noopener">Конфиденциальность</a><a href="https://t.me/MVSR_P2P" target="_blank" rel="noopener">Поддержка @MVSR_P2P</a></nav>
     <div class="ld-fsoc"><a href="https://t.me/MVSR_P2P" target="_blank" rel="noopener" aria-label="Поддержка в Telegram"><img loading="lazy" decoding="async" src="img/tg.png" alt=""></a><a href="${IG_URL}" target="_blank" rel="noopener" aria-label="Instagram @movsar.io"><img loading="lazy" decoding="async" src="img/ig.png" alt=""></a></div></div></div>`;
   document.body.appendChild(el); document.documentElement.style.overflow = 'hidden';
+  refreshPublicCampaign();
   el.addEventListener('click', e => {
     const q = e.target.closest('.ld-q > button');
     if (q) { const open = q.parentElement.classList.toggle('open'); return q.setAttribute('aria-expanded', open); }
@@ -4559,6 +4603,7 @@ const FAQ = [['Нужно ли давать доступ к бирже или AP
   let hist = null, prevRate = 0;
   const live = async () => {
     if (!el.isConnected) return clearInterval(liveT);
+    refreshPublicCampaign();
     const r = await xrFetch('RUB').catch(() => null);
     if (hist === null) { hist = []; try { const { data } = await sb.from('rate_history').select('ts, usdt').gte('ts', new Date(Date.now() - 864e5).toISOString()).order('ts'); hist = (data || []).map(x => ({ t: Date.parse(x.ts), v: +x.usdt })); } catch (e) {} }
     if (!r) { if (!prevRate && $('ldLvAt')) $('ldLvAt').textContent = 'Биржа не ответила — попробуем через минуту'; return; }
@@ -4740,7 +4785,7 @@ function showPromo() {
       if (r?.error) throw new Error(r.error);
       subApply(r?.sub ?? r); persist(false); render(); renderProfile(); closeSheet();
       // Код со скидкой (26-promo-discount.sql): цена PRO уже пересчитана на сервере — подгружаем её для окна оплаты
-      if (r?.pct > 0) loadMyStars();
+      if (r?.pct > 0) loadMyStars().then(ok => { if (ok && $('plansInline')) $('plansInline').innerHTML = plansHtml(); });
       toast(r?.pct > 0 && !r?.days ? `Промокод активирован: скидка ${r.pct}% на первую оплату PRO` : r?.pct > 0 ? `Промокод активирован: PRO до ${fmtLong(S.settings.proUntil)} и скидка ${r.pct}% на первую оплату` : `Промокод активирован: PRO до ${fmtLong(S.settings.proUntil)}`);
     } catch (e) {
       const m = String(e?.message || '');
