@@ -456,6 +456,7 @@ const IC = {
   dash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
   users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M22 21a6 6 0 0 0-4-5.6"/></svg>',
   pays: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20M6 15h4"/></svg>',
+  campaign: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20 20 4"/><circle cx="7" cy="7" r="3"/><circle cx="17" cy="17" r="3"/></svg>',
   promo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9V5a2 2 0 0 1 2-2h4l12 12-6 6L3 9z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>',
   bc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h3l6 5V5L7 10H4a1 1 0 0 0-1 1zM17 8a5 5 0 0 1 0 8M20 5a9 9 0 0 1 0 14"/></svg>',
   bl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.2 7.5 9.5 4.3-1.3 7.5-4.9 7.5-9.5V6z"/><path d="M12 8v5M12 16.5v.01"/></svg>',
@@ -498,7 +499,7 @@ function countUps() {
     requestAnimationFrame(step);
   });
 }
-const PAGES = [['dash', 'Обзор'], ['growth', 'Воронка'], ['users', 'Пользователи'], ['bl', 'Чёрный список'], ['pays', 'Оплаты'], ['ref', 'Партнёры'], ['promo', 'Промокоды'], ['useful', 'Полезное'], ['bc', 'Рассылка'], ['auto', 'Автоматика'], ['feat', 'Функции']];
+const PAGES = [['dash', 'Обзор'], ['growth', 'Воронка'], ['users', 'Пользователи'], ['bl', 'Чёрный список'], ['pays', 'Оплаты'], ['ref', 'Партнёры'], ['promo', 'Промокоды'], ['campaign', 'Акции'], ['useful', 'Полезное'], ['bc', 'Рассылка'], ['auto', 'Автоматика'], ['feat', 'Функции']];
 // На телефоне внизу только 4 главные вкладки, остальные — под кнопкой «Ещё»
 const MOB = ['dash', 'users', 'bl', 'pays'], SHORT = { users: 'Люди', bl: 'База' };
 $('nav').innerHTML = PAGES.map(([k, n]) => `<button class="nav-b" data-go="${k}">${IC[k]}${n}</button>`).join('');
@@ -520,7 +521,7 @@ function go(p, force) {
   $('moreB').classList.toggle('on', !MOB.includes(p)); $('moreM').hidden = true; $('moreM').classList.remove('on');
   moveInd();
   const v = $('view'); v.classList.remove('vin'); void v.offsetWidth; v.classList.add('vin');
-  ({ dash: renderDash, growth: renderGrowth, users: renderUsers, bl: renderBl, pays: renderPays, ref: renderRef, promo: renderPromo, useful: renderUseful, bc: renderBc, auto: renderAuto, feat: renderFeat })[p](force);
+  ({ dash: renderDash, growth: renderGrowth, users: renderUsers, bl: renderBl, pays: renderPays, ref: renderRef, promo: renderPromo, campaign: renderCampaign, useful: renderUseful, bc: renderBc, auto: renderAuto, feat: renderFeat })[p](force);
   scrollTo(0, 0);
 }
 const skel = () => `<div class="grid kpis">${'<div class="card"><div class="sk" style="height:14px;width:50%"></div><div class="sk" style="height:30px;width:70%;margin-top:16px"></div></div>'.repeat(4)}</div><div class="card" style="margin-top:16px"><div class="sk" style="height:240px"></div></div>`;
@@ -797,6 +798,61 @@ async function renderPays(force) {
 }
 
 /* ---------- Промокоды ---------- */
+// Общая акция — изменения цен только через владельца; сохранить черновик != включить.
+async function renderCampaign() {
+  killCharts();
+  $('view').innerHTML = head('Акции', 'Единая распродажа PRO', refBtn('campaign')) + '<div class="card"><div class="sk" style="height:180px"></div></div>';
+  let c; try { c = (await api('campaign')).campaign; } catch (e) { return fail(e); }
+  if (page !== 'campaign' || !c) return;
+  drawCampaign(c);
+}
+const cpMsk = t => t ? new Date(Date.parse(t) + 10800000).toISOString().slice(0,16) : '';
+const cpUtc = t => t ? new Date(t + ':00+03:00').toISOString() : null;
+function drawCampaign(c) {
+  const now = Date.now(), start = c.starts_at ? Date.parse(c.starts_at) : null, end = c.ends_at ? Date.parse(c.ends_at) : null;
+  const status = !c.enabled ? 'Выключена' : end <= now ? 'Завершена' : start > now ? 'Запланирована' : 'Действует';
+  const base = { rm: 490, ry: 3990, m: 350, y: 2650 };
+  const labels = [['rm', 'Месяц · ₽'], ['ry', 'Год · ₽'], ['m', 'Месяц · ⭐'], ['y', 'Год · ⭐']];
+  const lock = c.enabled ? 'disabled' : '';
+  $('view').innerHTML = head('Акции', 'Все пользователи · автоматическая скидка', refBtn('campaign')) +
+    `<div class="card" style="margin-bottom:16px"><div class="card-t"><span>Общая акция PRO</span><span class="badge ${status === 'Действует' ? 'ok' : ''}">${status}</span></div>
+      <p class="hint">Акция применяется автоматически на сайте и в Telegram. Если персональная цена ниже акционной, действует меньшая; скидки не суммируются. Уже оплаченные сроки не меняются.</p>
+      <div class="sec"><h4>Настройки · время МСК</h4>
+        <label class="muted small" for="caTitle">Название</label><input class="inp" id="caTitle" maxlength="80" style="width:100%;margin:5px 0 12px" value="${esc(c.title)}" ${lock}>
+        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px">
+          ${[['caStart','Начало (пусто — при включении)',cpMsk(c.starts_at)],['caEnd','Окончание',cpMsk(c.ends_at)]].map(([id,l,v]) => `<label class="muted small" style="display:block">${l}<input id="${id}" type="datetime-local" class="inp" style="width:100%;margin-top:5px" value="${v}" ${lock}></label>`).join('')}
+        </div></div>
+      <div class="sec"><h4>Цены во время акции</h4><div class="inl" style="margin-bottom:12px"><span class="muted small">Быстрая скидка:</span>${[10,20,25,30,40,50].map(n=>`<button class="chip" data-cpct="${n}" ${lock}>−${n}%</button>`).join('')}</div>
+        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px">${labels.map(([k,label]) => `<label class="muted small">${label} · обычно ${base[k]}<input class="inp" type="number" step="1" min="1" max="${base[k]}" id="ca_${k}" value="${Number(c[k])}" style="width:100%;margin-top:4px" ${lock}></label>`).join('')}</div>
+      </div>
+      <div class="inl" style="margin-top:18px"><button class="btn pri" id="caSave" ${lock}>Сохранить настройки</button><button class="btn ${c.enabled ? 'danger' : 'pri'}" id="caToggle">${c.enabled ? 'Выключить акцию' : 'Включить акцию'}</button></div>
+      <p class="hint">Сохранение не запускает распродажу. Включение — отдельное подтверждаемое действие. По окончании срока обычные цены возвращаются автоматически. Для изменения работающей акции сначала выключите её.</p>
+    </div>`;
+  let dirty = false;
+  const mark = () => { dirty = true; $('caToggle').disabled = true; };
+  ['caTitle','caStart','caEnd',...labels.map(([k])=>'ca_'+k)].forEach(id => $(id).oninput = mark);
+  document.querySelectorAll('[data-cpct]').forEach(b => b.onclick = () => {
+    for (const [k,v] of Object.entries(base)) $('ca_'+k).value = Math.max(1,Math.round(v*(1-Number(b.dataset.cpct)/100)));
+    mark();
+  });
+  const busy = async (b,fn) => { if (b.disabled) return; b.disabled = true; try { await fn(); } catch (e) { toast(e.message,true); if (b.isConnected) b.disabled = false; } };
+  $('caSave').onclick = () => busy($('caSave'),async () => {
+    const values = { title: $('caTitle').value.trim(), starts_at: cpUtc($('caStart').value), ends_at: cpUtc($('caEnd').value), updated_at: c.updated_at };
+    for (const [k,v] of Object.entries(base)) {
+      const n = Number($('ca_'+k).value);
+      if (!Number.isSafeInteger(n) || n < 1 || n > v) throw new Error('Проверьте цену: от 1 до обычной цены');
+      values[k] = n;
+    }
+    const r = await api('campaign_save',values); toast('Настройки сохранены. Акция выключена.'); if (page === 'campaign') drawCampaign(r.campaign);
+  });
+  $('caToggle').onclick = () => busy($('caToggle'),async () => {
+    if (dirty) throw new Error('Сначала сохраните настройки');
+    const on = !c.enabled;
+    if (!await confirmBox(on ? 'Включить акцию?' : 'Выключить акцию?', on ? 'У всех пользователей появятся акционные цены в указанный период.' : 'Новые покупки будут по обычным или персональным ценам. Уже выставленные счета не меняются.', on ? 'Включить' : 'Выключить', !on)) { $('caToggle').disabled = false; return; }
+    const r = await api('campaign_toggle',{ enabled: on, updated_at: c.updated_at }); toast(on ? 'Акция включена' : 'Акция выключена'); if (page === 'campaign') drawCampaign(r.campaign);
+  });
+}
+
 async function renderPromo() {
   killCharts();
   $('view').innerHTML = head('Промокоды', 'Коды на дни PRO и скидки') + '<div class="card"><div class="sk" style="height:200px"></div></div>';

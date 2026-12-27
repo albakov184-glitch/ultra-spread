@@ -399,24 +399,55 @@ async function promoCreate(args: string[]) {
 }
 
 /* ---------- Оплата звёздами ---------- */
+type StarQuote = { payer_id: string; gift_to: string | null; period: 'm' | 'y'; amount: number; expires_at: string };
+async function starQuote(id: unknown): Promise<StarQuote | null> {
+  if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
+  const { data, error } = await admin.from('pro_star_quotes').select('payer_id,gift_to,period,amount,expires_at').eq('id', id).maybeSingle();
+  if (error) throw error;
+  return data as StarQuote | null;
+}
 // Счёт создаёт функция telegram-auth (по запросу мини-аппа). Telegram перед списанием спрашивает нас — проверяем счёт
 async function preCheckout(q: { id: string; currency: string; total_amount: number; invoice_payload: string }) {
   let ok = false, why = 'Счёт устарел — откройте оплату в P2Pro заново';
   try {
     const p = JSON.parse(q.invoice_payload);
-    const u = p?.u ? await userById(String(p.u)) : null;
-    const price = u ? await priceOf(u.id) : null;
-    const g = p?.g ? await userById(String(p.g)) : null;   // подарок: кому
-    // Подарок может быть по обычной цене: скидка по промокоду — только на свою покупку
-    if (q.currency === 'XTR' && u && (p?.p === 'm' || p?.p === 'y') && (price![p.p as 'm' | 'y'] === q.total_amount || (p?.g && STARS[p.p] === q.total_amount)) && (!p?.g || g)) { ok = !isBanned(u); if (!ok) why = 'Аккаунт заблокирован — напишите в поддержку'; }
+    if (p?.q) {
+      const row = await starQuote(p.q);
+      const u = row ? await userById(row.payer_id) : null;
+      const g = row?.gift_to ? await userById(row.gift_to) : null;
+      if (row && u && q.currency === 'XTR' && row.amount === q.total_amount && Date.parse(row.expires_at) > Date.now() && (!row.gift_to || g)) {
+        ok = !isBanned(u) && (!g || !isBanned(g));
+        if (!ok) why = 'Аккаунт заблокирован — напишите в поддержку';
+      }
+    } else {
+      const u = p?.u ? await userById(String(p.u)) : null;
+      const price = u ? await priceOf(u.id) : null;
+      const g = p?.g ? await userById(String(p.g)) : null;
+      // Старый счёт: проверяем по прежним правилам, независимо от общей акции.
+      if (q.currency === 'XTR' && u && (p?.p === 'm' || p?.p === 'y') && (price![p.p as 'm' | 'y'] === q.total_amount || (p?.g && STARS[p.p] === q.total_amount)) && (!p?.g || g)) { ok = !isBanned(u); if (!ok) why = 'Аккаунт заблокирован — напишите в поддержку'; }
+    }
   } catch (_) { /* битый payload */ }
   await tg('answerPreCheckoutQuery', ok ? { pre_checkout_query_id: q.id, ok: true } : { pre_checkout_query_id: q.id, ok: false, error_message: why });
 }
 // Оплата прошла: выдаём PRO (один платёж — одна выдача) и сообщаем покупателю и владельцу
 async function paid(msg: Msg & { successful_payment: { currency: string; total_amount: number; invoice_payload: string; telegram_payment_charge_id: string } }) {
   const sp = msg.successful_payment;
-  let p: { u?: string; p?: string; g?: string } = {};
+  let p: { u?: string; p?: string; g?: string; q?: string } = {};
   try { p = JSON.parse(sp.invoice_payload); } catch (_) { /* не наш счёт */ }
+  if (p.q) {
+    // Уже принятая оплата обязана выдать ранее обещанный срок, даже если акция закончилась.
+    // Проверяем сумму и получателя по сохранённому счёту, а не по сегодняшней цене.
+    try {
+      const row = await starQuote(p.q);
+      if (!row || sp.currency !== 'XTR' || sp.total_amount !== row.amount) throw new Error('Invalid locked quote');
+      p = { u: row.payer_id, p: row.period, ...(row.gift_to ? { g: row.gift_to } : {}) };
+    } catch (e) {
+      console.error('star quote paid', e);
+      await tg('sendMessage', { chat_id: ADMIN_ID, parse_mode: 'HTML', text: `⚠️ <b>Не удалось проверить акционный счёт Stars</b>\nПлатёж: <code>${esc(sp.telegram_payment_charge_id)}</code>` });
+      await send(msg.chat.id, 'Оплата получена, но PRO не включился автоматически. Напишите в поддержку.', false);
+      return;
+    }
+  }
   const period = p.p === 'y' ? 'y' : 'm';
   // Подарок: PRO получает друг (g), платёж и возврат звёзд — у покупателя
   const { data, error } = await admin.rpc('stars_grant_pro', { p_user: p.g || p.u, p_period: period, p_charge: sp.telegram_payment_charge_id, p_stars: sp.total_amount, p_tg: msg.from?.id ?? null });
@@ -3168,6 +3199,47 @@ async function adminApi(body: Record<string, unknown>) {
     }
     if (act === 'price_reset') { await needUser(); const { error } = await admin.from('custom_prices').delete().eq('user_id', id); if (error) throw error; return aj({ ok: true, user: await adminUser(id) }); }
     if (act === 'msg') { const t = String(body.text ?? '').trim(); if (!t) throw new Error('Пустое сообщение'); const u = await needUser(); return aj({ ok: true, notified: await notify(u.id, fmtText(t), kb([[{ text: '💬 Поддержка', url: SUPPORT }]])) }); }
+    if (act === 'campaign') {
+      const { data, error } = await admin.from('pro_campaign').select('*').eq('singleton', true).single();
+      if (error) throw new Error('Раздел акций не подключён к базе');
+      return aj({ campaign: data });
+    }
+    if (act === 'campaign_save' || act === 'campaign_toggle') {
+      const { data: cur, error: ce } = await admin.from('pro_campaign').select('*').eq('singleton', true).single();
+      if (ce || !cur) throw new Error('Раздел акций не подключён к базе');
+      if (typeof body.updated_at !== 'string' || body.updated_at !== cur.updated_at) throw new Error('Настройки изменились. Обновите раздел.');
+      const now = new Date();
+      let patch: Record<string, unknown> = {};
+      if (act === 'campaign_save') {
+        if (cur.enabled) throw new Error('Сначала выключите акцию, чтобы изменить настройки');
+        const title = String(body.title ?? '').trim();
+        if (!title || title.length > 80) throw new Error('Название — от 1 до 80 символов');
+        const parseDate = (v: unknown) => {
+          if (v === null || v === '') return null;
+          if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(v) || !Number.isFinite(Date.parse(v))) throw new Error('Проверьте даты акции');
+          return new Date(v).toISOString();
+        };
+        const starts_at = parseDate(body.starts_at), ends_at = parseDate(body.ends_at);
+        if (starts_at && ends_at && Date.parse(starts_at) >= Date.parse(ends_at)) throw new Error('Окончание должно быть позже начала');
+        patch = { title, starts_at, ends_at, enabled: false };
+        for (const [k, max] of Object.entries({ rm: RUB.m, ry: RUB.y, m: STARS.m, y: STARS.y })) {
+          const v = body[k];
+          if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1 || v > max) throw new Error('Цена должна быть целым числом от 1 до обычной цены');
+          patch[k] = v;
+        }
+      } else {
+        if (typeof body.enabled !== 'boolean') throw new Error('Неверный статус акции');
+        if (body.enabled) {
+          const start = cur.starts_at || now.toISOString();
+          if (!cur.ends_at || Date.parse(cur.ends_at) <= Math.max(now.getTime(), Date.parse(start))) throw new Error('Укажите будущее время окончания акции');
+          if (cur.rm === RUB.m && cur.ry === RUB.y && cur.m === STARS.m && cur.y === STARS.y) throw new Error('Укажите хотя бы одну цену со скидкой');
+          patch = { enabled: true, starts_at: start };
+        } else patch = { enabled: false };
+      }
+      const { data, error } = await admin.from('pro_campaign').update({ ...patch, updated_at: now.toISOString() }).eq('singleton', true).eq('updated_at', cur.updated_at).select('*').maybeSingle();
+      if (error || !data) throw new Error('Не удалось сохранить. Обновите раздел.');
+      return aj({ ok: true, campaign: data });
+    }
     if (act === 'promos') {
       const { data: list } = await admin.from('promo_codes').select('*').order('created_at', { ascending: false });
       const { data: uses } = await admin.from('promo_uses').select('code, user_id, used_at').order('used_at', { ascending: false }).limit(500);

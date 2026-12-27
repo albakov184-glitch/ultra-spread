@@ -201,6 +201,17 @@ async function myPrice(uid: string, cols: string, gift: boolean): Promise<Record
   if (error || !data) return null;
   return gift && (data as { once?: boolean }).once ? null : data as Record<string, number>;
 }
+// Расчёт с общей акцией выполняется в БД. До установки аддитивной миграции
+// остаётся прежняя цена; при иных сбоях не выставляем счёт по догадке.
+type EffectivePrices = { m: number; y: number; rm: number; ry: number; campaign: unknown | null };
+async function effectivePrices(uid: string, gift: boolean): Promise<EffectivePrices> {
+  const { data, error } = await admin.rpc('pro_prices', { p_uid: uid, p_gift: gift });
+  if (!error && data && ['m','y','rm','ry'].every((k) => Number.isSafeInteger(data[k]) && data[k] > 0)) return data as EffectivePrices;
+  if (error?.code !== 'PGRST202' && error?.code !== '42883') throw error ?? new Error('Invalid price response');
+  const cp = await myPrice(uid, 'm, y, rm, ry', gift);
+  return { m: cp?.m || STARS.m, y: cp?.y || STARS.y, rm: cp?.rm || RUB.m, ry: cp?.ry || RUB.y, campaign: null };
+}
+const expectsPrice = (v: unknown, amount: number) => v === undefined || (Number.isSafeInteger(v) && v === amount);
 type Gift = { id: string; name: string; nick: string };
 async function giftTarget(nick: unknown, buyer: string): Promise<Gift | { error: string }> {
   const n = String(nick ?? '').trim().replace(/^https?:\/\/t\.me\//i, '').replace(/^@/, '');
@@ -272,7 +283,7 @@ const pl = (path: string, init: RequestInit = {}): Promise<{ ok: boolean; status
   .catch((e) => ({ ok: false, status: 0, data: { message: e?.name === 'TimeoutError' ? 'Platega не ответила за 20 секунд' : 'нет связи с Platega' } }));
 
 // Счёт на PRO через СБП (или картой, если card: true). Цена в рублях — персональная из админки или обычная. Подарок другу — как у крипты
-async function plInvoice(body: { pl_invoice?: string; access_token?: string; gift?: string; tg?: boolean; card?: boolean; crypto?: boolean }) {
+async function plInvoice(body: { pl_invoice?: string; access_token?: string; gift?: string; tg?: boolean; card?: boolean; crypto?: boolean; expected_amount?: number }) {
   if (!PL_ID || !PL_SECRET) return json({ error: 'pl_off' }, 503);
   const period = body.pl_invoice === 'y' ? 'y' : 'm';
   const { data: ud, error: ue } = await admin.auth.getUser(typeof body.access_token === 'string' ? body.access_token : '');
@@ -281,8 +292,9 @@ async function plInvoice(body: { pl_invoice?: string; access_token?: string; gif
   if (await tooMany(ud.user.id)) return json({ error: 'too_many', detail: 'слишком много счетов подряд — подождите 10 минут' }, 429);
   let gift: Gift | null = null;
   if (body.gift) { const g = await giftTarget(body.gift, ud.user.id); if ('error' in g) return json(g, 404); gift = g; }
-  const cp = await myPrice(ud.user.id, 'rm, ry', !!gift);
-  const price = (period === 'y' ? cp?.ry : cp?.rm) || RUB[period];
+  const cp = await effectivePrices(ud.user.id, !!gift);
+  const price = period === 'y' ? cp.ry : cp.rm;
+  if (!expectsPrice(body.expected_amount, price)) return json({ error: 'price_changed', amount: price }, 409);
   const id = 'p2p_' + crypto.randomUUID().replace(/-/g, '');
   const { error: ie } = await admin.from('crypto_invoices').insert({ id, provider: body.crypto ? 'platega_crypto' : body.card ? 'platega_card' : 'platega', user_id: gift?.id ?? ud.user.id, period, price_rub: price, ...(gift ? { gift_from: ud.user.id } : {}) });
   if (ie) { console.error('pl invoice db', ie); return json({ error: 'db', detail: String(ie.message ?? '').slice(0, 200) }, 500); }
@@ -300,7 +312,7 @@ async function plInvoice(body: { pl_invoice?: string; access_token?: string; gif
     return json({ error: body.crypto ? 'crypto_off' : 'pl', detail: why || 'нет ответа' }, 502);
   }
   await admin.from('crypto_invoices').update({ pl_id: String(tx) }).eq('id', id);
-  return json({ id, link });
+  return json({ id, link, amount: price });
 }
 
 // Уведомление от Platega. Подлинность: Platega присылает наш ID мерчанта и API-ключ в заголовках.
@@ -375,16 +387,28 @@ Deno.serve(async (req) => {
     // Персональная цена (задаёт владелец в админке бота), иначе обычная
     let gift: Gift | null = null;   // подарок другу: PRO получит он, платит покупатель
     if (body.gift) { const g = await giftTarget(body.gift, ud.user.id); if ('error' in g) return json(g, 404); gift = g; }
-    const cp = await myPrice(ud.user.id, 'm, y', !!gift);
-    const amount = cp?.[period] || STARS[period];
+    let cp: EffectivePrices;
+    try { cp = await effectivePrices(ud.user.id, !!gift); }
+    catch (e) { console.error('stars price', e); return json({ error: 'price_unavailable' }, 503); }
+    const amount = cp[period];
+    if (!expectsPrice(body.expected_amount, amount)) return json({ error: 'price_changed', amount }, 409);
+    let payload = JSON.stringify({ u: ud.user.id, p: period, ...(gift ? { g: gift.id } : {}) });
+    if (cp.campaign) {
+      // Цену фиксируем только для новых акционных счетов. Старые payload продолжают работать, как раньше.
+      const { data: q, error: qe } = await admin.from('pro_star_quotes').insert({
+        payer_id: ud.user.id, gift_to: gift?.id ?? null, period, amount,
+      }).select('id').single();
+      if (qe || !q?.id) { console.error('star quote', qe); return json({ error: 'price_unavailable' }, 503); }
+      payload = JSON.stringify({ q: q.id });
+    }
     const r = await fetch(`https://api.telegram.org/bot${TOKEN}/createInvoiceLink`, { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         title: (gift ? 'Подарок: ' : '') + (period === 'y' ? 'P2Pro PRO на год' : 'P2Pro PRO на месяц'),
         description: (gift ? `PRO получит @${gift.nick}. ` : '') + 'История без ограничений, контрагенты и чёрный список, Excel и карточки без водяного знака',
-        payload: JSON.stringify({ u: ud.user.id, p: period, ...(gift ? { g: gift.id } : {}) }), currency: 'XTR', prices: [{ label: 'P2Pro PRO', amount }],
+        payload, currency: 'XTR', prices: [{ label: 'P2Pro PRO', amount }],
       }) }).then((x) => x.json()).catch(() => null);
     if (!r?.ok) { console.error('invoice', r); return json({ error: 'server' }, 500); }
-    return json({ link: r.result });
+    return json({ link: r.result, amount });
   }
   return signIn(tg);
 });
