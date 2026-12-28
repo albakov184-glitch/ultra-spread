@@ -338,6 +338,17 @@ textarea.inp { width: 100%; min-height: 110px; resize: vertical; line-height: 1.
   </div>
 </div>
 
+<!-- Одноразовая ссылка принята, но браузер не смог завершить вход. Не показываем данные без проверки владельца. -->
+<div class="gate" id="loginFail" hidden>
+  <div class="gate-card">
+    <div class="tile"><b>P2</b><i>PRO</i></div>
+    <h1>Не удалось войти</h1>
+    <p class="muted" id="loginFailText" style="margin:0" role="alert"></p>
+    <a class="btn pri wide" href="https://t.me/P2ProAppBot" target="_blank" rel="noopener noreferrer">Получить новую ссылку в боте</a>
+    <button class="btn ghost wide" id="loginRetry">Повторить проверку сессии</button>
+  </div>
+</div>
+
 <div class="app" id="app" hidden>
   <aside class="side">
     <div class="brand"><div class="tile sm"><b>P2</b><i>PRO</i></div><div><b>P2Pro</b><span>Админ-панель</span></div></div>
@@ -361,7 +372,39 @@ textarea.inp { width: 100%; min-height: 110px; resize: vertical; line-height: 1.
 
 <script>
 const SB_URL = 'https://liddntvlxlupwfhpuwnp.supabase.co', SB_KEY = 'sb_publishable_hY4TW4KD0KO_mNgNKWqIVw_9cyAgDj3';
-const sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
+// Админка использует собственную сессию на вкладку. Не делим ключ и Web Lock с Mini App:
+// при переключении в Telegram iOS может приостановить другую вкладку, удерживающую общий lock.
+const adminMemory = new Map();
+const adminStorage = (() => {
+  try { const store = window.sessionStorage; store.setItem('p2pro-admin-probe', '1'); store.removeItem('p2pro-admin-probe'); return store; }
+  catch (_) { return { getItem: k => adminMemory.get(k) ?? null, setItem: (k,v) => { adminMemory.set(k,v); }, removeItem: k => { adminMemory.delete(k); } }; }
+})();
+// Хранилище изолировано внутри вкладки; сам GoTrueClient сериализует свои операции.
+const adminLocalLock = async (_name, _timeout, fn) => fn();
+const adminStorageKey = (() => {
+  const key = 'p2pro-web-admin-tab';
+  let id = adminStorage.getItem(key);
+  if (!id) { id = Array.from(crypto.getRandomValues(new Uint8Array(8)), v => v.toString(16).padStart(2, '0')).join(''); adminStorage.setItem(key, id); }
+  return 'p2pro-web-admin-v1-' + id;
+})();
+const ADMIN_AUTH_TIMEOUT = 15000;
+const ADMIN_NETWORK_TIMEOUT = 20000;
+const deadline = (promise, ms = ADMIN_AUTH_TIMEOUT) => {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Время ожидания истекло')), ms); })]).finally(() => clearTimeout(timer));
+};
+async function adminFetch(input, init = {}, ms = ADMIN_NETWORK_TIMEOUT) {
+  const ctrl = new AbortController();
+  const abort = () => ctrl.abort();
+  if (init.signal?.aborted) abort(); else init.signal?.addEventListener('abort', abort, { once: true });
+  const t = setTimeout(abort, ms);
+  try { return await fetch(input, { ...init, signal: ctrl.signal }); }
+  finally { clearTimeout(t); init.signal?.removeEventListener('abort', abort); }
+}
+const sb = window.supabase.createClient(SB_URL, SB_KEY, {
+  auth: { storageKey: adminStorageKey, storage: adminStorage, lock: adminLocalLock, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+  global: { fetch: adminFetch },
+});
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const nf0 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }), nf2 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
@@ -389,11 +432,12 @@ function confirmBox(title, text, okText = 'Да', danger) {
 
 /* ---------- Сервер ---------- */
 async function api(action, extra = {}) {
-  const token = (await sb.auth.getSession()).data?.session?.access_token;
+  const token = (await deadline(sb.auth.getSession())).data?.session?.access_token;
   if (!token) throw Object.assign(new Error('Нужно войти'), { code: 401 });
-  const r = await fetch(SB_URL + '/functions/v1/telegram-bot', { method: 'POST', headers: { 'content-type': 'application/json', apikey: SB_KEY },
-    body: JSON.stringify({ admin_api: action, access_token: token, ...extra }), signal: AbortSignal.timeout?.(60000) });
-  const j = await r.json().catch(() => ({}));
+  const ms = action === 'me' ? ADMIN_NETWORK_TIMEOUT : 60000;
+  const r = await adminFetch(SB_URL + '/functions/v1/telegram-bot', { method: 'POST', headers: { 'content-type': 'application/json', apikey: SB_KEY },
+    body: JSON.stringify({ admin_api: action, access_token: token, ...extra }) }, ms);
+  const j = await deadline(r.json(), ms);
   if (!r.ok || j.error) throw Object.assign(new Error(j.error || 'Ошибка сервера ' + r.status), { code: r.status });
   return j;
 }
@@ -405,48 +449,69 @@ async function api(action, extra = {}) {
 const IN_APP = /P2ProAdmin/.test(navigator.userAgent);
 const bootDone = () => $('boot').classList.add('out');
 function notFound() {
-  bootDone(); closeUser?.(); $('app').hidden = true;
+  bootDone(); closeUser?.(); $('app').hidden = true; $('loginFail').hidden = true;
   if (IN_APP) { $('gate').hidden = true; $('codeGate').hidden = false; document.title = 'P2Pro Админ'; return; }
   $('codeGate').hidden = true; $('gate').hidden = false; document.title = 'Страница не найдена · P2Pro';
 }
-// Код из бота → сессия владельца. Ответ: true — вошли, иначе текст ошибки
+// Код из бота → сессия владельца. Не считаем вход успешным, пока SDK и сервер не подтвердили его.
 async function redeem(code) {
   try {
-    const r = await fetch(SB_URL + '/functions/v1/telegram-bot', { method: 'POST', headers: { 'content-type': 'application/json', apikey: SB_KEY }, body: JSON.stringify({ admin_api: 'redeem', code }) });
-    const j = await r.json().catch(() => ({}));
-    if (j.access_token) { await sb.auth.setSession({ access_token: j.access_token, refresh_token: j.refresh_token }); return true; }
-    return j.error === 'expired' ? 'Код устарел или уже использован — возьмите новый в боте' : 'Неверный код';
-  } catch (e) { return 'Нет связи с сервером — проверьте интернет'; }
+    $('bootT').textContent = 'Проверяем ссылку…';
+    const r = await adminFetch(SB_URL + '/functions/v1/telegram-bot', { method: 'POST', headers: { 'content-type': 'application/json', apikey: SB_KEY }, body: JSON.stringify({ admin_api: 'redeem', code }) });
+    const j = await deadline(r.json(), ADMIN_NETWORK_TIMEOUT).catch(() => ({}));
+    if (r.ok && j.access_token && j.refresh_token) {
+      $('bootT').textContent = 'Подтверждаем сессию…';
+      const { data, error } = await deadline(sb.auth.setSession({ access_token: j.access_token, refresh_token: j.refresh_token }));
+      if (error || !data?.session?.access_token) return 'Бот подтвердил ссылку, но браузер не сохранил сессию. Получите новую ссылку в боте.';
+      return true;
+    }
+    return j.error === 'expired' ? 'Код устарел или уже использован — возьмите новый в боте.' : 'Не удалось подтвердить ссылку. Получите новую в боте.';
+  } catch (e) { return 'Вход не завершён: проверьте интернет и получите новую ссылку в боте.'; }
+}
+function loginFailure(message) {
+  bootDone(); closeUser?.(); $('app').hidden = true; $('gate').hidden = true;
+  if (IN_APP) { $('loginFail').hidden = true; $('codeGate').hidden = false; $('codeErr').textContent = message; return; }
+  $('codeGate').hidden = true; $('loginFailText').textContent = message; $('loginFail').hidden = false;
+  document.title = 'Вход · P2Pro';
 }
 $('codePaste').onclick = async () => { try { $('codeIn').value = (await navigator.clipboard.readText()).trim(); $('codeGo').click(); } catch (e) { $('codeErr').textContent = 'Не удалось прочитать буфер — вставьте код вручную'; $('codeIn').focus(); } };
 $('codeIn').onkeydown = e => { if (e.key === 'Enter') $('codeGo').click(); };
 $('codeGo').onclick = async () => {
   const code = $('codeIn').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (code.length !== 12) return $('codeErr').textContent = 'Код — 12 знаков, как в сообщении бота';
-  $('codeGo').disabled = true; $('codeErr').textContent = '';
-  const r = await redeem(code);
-  $('codeGo').disabled = false;
-  if (r === true) { $('codeIn').value = ''; $('bootT').textContent = 'Входим…'; $('boot').classList.remove('out'); return boot(); }
-  $('codeErr').textContent = r;
+  $('codeGo').disabled = true; $('codeErr').textContent = ''; $('codeIn').value = '';
+  try { await boot(code); } finally { $('codeGo').disabled = false; }
 };
-async function boot() {
-  const slow = setTimeout(() => $('bootT').textContent = 'Медленный интернет, ещё немного…', 6000);
-  try { await boot2(); } catch (e) { notFound(); } finally { clearTimeout(slow); }
-}
-async function boot2() {
-  const k = (location.hash.match(/k=([A-Za-z0-9]{12})/) || [])[1];
-  if (k) { history.replaceState(null, '', location.pathname); await redeem(k); }   // код одноразовый — из адресной строки убираем сразу
-  const { data } = await sb.auth.getSession();
-  if (!data.session) return notFound();
+$('loginRetry').onclick = () => boot(null, true);
+let booting = false;
+async function boot(suppliedCode = null, retry = false) {
+  if (booting) return;
+  booting = true; $('boot').classList.remove('out'); $('bootT').textContent = 'Загрузка…';
+  const k = suppliedCode || (location.hash.match(/^#k=([A-Za-z0-9]{12})$/) || [])[1];
   try {
-    const me = await api('me');
+    if (k) {
+      history.replaceState(null, '', location.pathname);
+      const result = await redeem(k);
+      if (result !== true) return loginFailure(result);
+    }
+    $('bootT').textContent = 'Проверяем сессию…';
+    const { data, error } = await deadline(sb.auth.getSession());
+    if (error || !data?.session?.access_token) return k || retry ? loginFailure('Нет активной сессии. Получите новую ссылку в боте.') : notFound();
+    $('bootT').textContent = 'Проверяем права доступа…';
+    const me = await deadline(api('me'), ADMIN_NETWORK_TIMEOUT + ADMIN_AUTH_TIMEOUT);
+    if (!me?.ok) return notFound();
+    // Только ответ сервера после проверки Telegram ID владельца открывает панель.
     $('meName').textContent = me.name || 'Владелец'; $('meAva').textContent = (me.name || 'P')[0].toUpperCase();
     document.title = 'P2Pro — админ-панель';
-    $('gate').hidden = true; $('codeGate').hidden = true; $('app').hidden = false; bootDone(); blCountsLoad(); go((location.hash.slice(1) || 'dash').replace(/^k=.*/, 'dash'));
-  } catch (e) { notFound(); }
+    $('gate').hidden = true; $('codeGate').hidden = true; $('loginFail').hidden = true; $('app').hidden = false; bootDone();
+    blCountsLoad(); go((location.hash.slice(1) || 'dash').replace(/^k=.*/, 'dash'));
+  } catch (e) {
+    if (e?.code === 401 || e?.code === 403 || (!k && !retry)) return notFound();
+    loginFailure('Не получилось проверить сессию. Проверьте интернет или получите новую ссылку в боте.');
+  } finally { booting = false; }
 }
 document.addEventListener('click', async e => {
-  if (e.target.closest('#logout')) { await sb.auth.signOut().catch(() => {}); notFound(); }
+  if (e.target.closest('#logout')) { await deadline(sb.auth.signOut({ scope: 'local' })).catch(() => {}); notFound(); }
 });
 
 /* ---------- Навигация ---------- */
