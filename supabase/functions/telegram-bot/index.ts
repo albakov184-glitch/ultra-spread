@@ -1194,9 +1194,9 @@ async function rfConfig():Promise<RFConfig|null>{
   if(error) {console.error('referral config',error.code);return null;}
   return data as RFConfig|null;
 }
-async function rfEnabled(tgId:number){
-  const c=await rfConfig(); if(!c) return false; if(c.enabled) return true;
-  const {data}=await admin.from('referral_links').select('tg_id').eq('tg_id',tgId).maybeSingle();return !!data;
+// The invite feature itself is shown only when the owner enables it.
+async function rfEnabled(){
+  return (await rfConfig())?.enabled === true;
 }
 async function rfRpc<T>(name:string,args:Record<string,unknown>={}):Promise<T>{
   const {data,error}=await admin.rpc(name,args);
@@ -1324,6 +1324,8 @@ async function rfCabinet(tgId:number,mid:number|undefined,mode='home'){
   const code=await rfRpc<string|null>('referral_link',{p_tg:tgId});
   if(!code)return present(c.enabled?'Сначала откройте P2Pro и зарегистрируйтесь. После этого получите личную ссылку.':'Реферальная программа пока выключена.',c.enabled?[[appBtn()]]:[]);
   if(mode==='mute'||mode==='unmute'){await stSet('rfmute:'+tgId,mode==='mute');mode='balance';}
+  // Old buttons and /ref still allow participants to see earned balances, but never advertise or expose an invite while paused.
+  if(!c.enabled && (mode==='link'||mode==='rules')) mode='home';
   const link=rfLink(code);
   const share:Btn={text:'📤 Пригласить друга',style:'primary',url:'https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent('P2Pro — калькулятор и дневник P2P-сделок')};
   if(mode==='link')return present(`🔗 <b>Ваша ссылка</b>\n\nНажмите на ссылку, чтобы скопировать её, или отправьте другу кнопкой ниже.\n\n<code>${link}</code>`,[...(c.enabled?[[share]]:[]),back]);
@@ -1337,10 +1339,14 @@ async function rfCabinet(tgId:number,mid:number|undefined,mode='home'){
   const avail=`${rfRub(Math.max(0,readyR))} · ${rfStars(Math.max(0,readyS))}`;
   if(mode==='balance'){const muted=await stGet<boolean>('rfmute:'+tgId,false);return present(`💰 <b>Мои вознаграждения</b>\n\n<b>К выплате сейчас</b>\n<b>${avail}</b>\n\nВсего заработано: ${rfRub(s.rub)} · ${rfStars(s.stars)}\nВ ожидании (7 дней): ${rfRub(s.held_rub)} · ${rfStars(s.held_stars)}\nУже выплачено: ${rfRub(s.paid_rub)} · ${rfStars(s.paid_stars)}${readyR<0||readyS<0?'\nСумма скорректирована после возврата оплаты.':''}\n\n<b>Приглашения</b>\nПерешли: ${s.invited}\nЗарегистрировались: ${s.registered}\nОформили PRO: ${s.payers}\n\nДля выплаты напишите в поддержку.`,[[{text:'💬 Запросить выплату',url:SUPPORT,style:'primary'}],[{text:muted?'🔕 Включить уведомления':'🔔 Отключить уведомления',callback_data:muted?'my:ref:unmute':'my:ref:mute'}],[{text:'🔄 Обновить',callback_data:'my:ref:balance'}],back]);}
   const benefits=c.enabled?`🎁 <b>+${c.pro_days} дн. PRO</b> за каждого нового зарегистрированного друга\n💸 <b>${c.pct}%</b> от его покупок PRO.`:'Приём новых приглашений приостановлен. Уже заработанные бонусы сохраняются.';
-  return present(`🎁 <b>Приглашайте друзей</b>\n\n${benefits}\n\n<b>Ваши результаты</b>\n👥 Зарегистрировались: <b>${s.registered}</b>\n⭐ Получено PRO: <b>+${s.days} дн.</b>\n💰 Доступно к выплате: <b>${avail}</b>`,[
+  return present(`🎁 <b>${c.enabled?'Приглашайте друзей':'Реферальные вознаграждения'}</b>\n\n${benefits}\n\n<b>Ваши результаты</b>\n👥 Зарегистрировались: <b>${s.registered}</b>\n⭐ Получено PRO: <b>+${s.days} дн.</b>\n💰 Доступно к выплате: <b>${avail}</b>`,[
     ...(c.enabled?[[share]]:[]),
-    [{text:'🔗 Моя ссылка',callback_data:'my:ref:link'},{text:'💰 Баланс',callback_data:'my:ref:balance'}],
-    [{text:'ℹ️ Как это работает',callback_data:'my:ref:rules'},{text:'🔄 Обновить',callback_data:'my:ref'}]
+    ...(c.enabled?[
+      [{text:'🔗 Моя ссылка',callback_data:'my:ref:link'},{text:'💰 Баланс',callback_data:'my:ref:balance'}],
+      [{text:'ℹ️ Как это работает',callback_data:'my:ref:rules'},{text:'🔄 Обновить',callback_data:'my:ref'}]
+    ]:[
+      [{text:'💰 Баланс',callback_data:'my:ref:balance'},{text:'🔄 Обновить',callback_data:'my:ref'}]
+    ])
   ]);
 }
 async function rfAdminView(chat:number,mid:number|null){
@@ -2292,7 +2298,7 @@ async function startKb(tgId: number, cfg?: WCfg) {
   } catch (e) { console.error('start kb', e); }
   return kb([[wbtn(cfg, 'open', { web_app: { url: APP }, style: 'primary' })], [wbtn(cfg, 'rate', { callback_data: 'my:rate' }), wbtn(cfg, 'day', { callback_data: 'my:day' })],
     [wbtn(cfg, 'month', { callback_data: 'my:month' }), pro], [wbtn(cfg, 'channel', { url: 'https://t.me/' + CHANNEL.slice(1) }), wbtn(cfg, 'support', { url: SUPPORT })],
-    ...(SERVICE && await rfEnabled(tgId).catch(()=>false) ? [[{text:'🎁 Пригласить друзей',callback_data:'my:ref'}]] : []),
+    ...(SERVICE && await rfEnabled().catch(()=>false) ? [[{text:'🎁 Пригласить друзей',callback_data:'my:ref'}]] : []),
     ...(usefulShown(uc).length ? [[{ text: uc.btn, callback_data: 'my:useful' }]] : [])]);
 }
 // Длина строки в единицах Telegram (UTF-16)
