@@ -25,7 +25,7 @@ const SITE = 'https://p2pro.app/';
 const ADMIN_ID = 6928515440;
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type, apikey, authorization, x-client-info', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'content-type': 'application/json' } });
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'content-type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 
 const enc = new TextEncoder();
 async function hmac(key: Uint8Array, data: string) {
@@ -43,7 +43,7 @@ type TgUser = { id: number; first_name?: string; last_name?: string; username?: 
 
 // Проверка по документации Telegram: все поля, кроме hash, по алфавиту через \n, подпись HMAC-SHA256
 // ключом HMAC-SHA256("WebAppData", токен бота)
-async function checkInit(initData: string): Promise<TgUser | 'old' | null> {
+async function checkInit(initData: string, maxAge = MAX_AGE): Promise<TgUser | 'old' | null> {
   const p = new URLSearchParams(initData);
   const hash = p.get('hash'); if (!hash) return null;
   p.delete('hash');
@@ -51,12 +51,43 @@ async function checkInit(initData: string): Promise<TgUser | 'old' | null> {
   const secret = await hmac(enc.encode('WebAppData'), TOKEN);
   if (!same(hex(await hmac(secret, dcs)), hash.toLowerCase())) return null;
   const at = Number(p.get('auth_date'));
-  if (!at || Date.now() / 1000 - at > MAX_AGE) return 'old';
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(at) || at <= 0 || at > now + 60) return null;
+  if (now - at > maxAge) return 'old';
   let user: TgUser | null = null; try { user = JSON.parse(p.get('user') ?? 'null'); } catch (_) { /* битые данные */ }
   return user && Number.isSafeInteger(user.id) && user.id > 0 ? user : null;
 }
 
 const admin = createClient(SB_URL, SERVICE, { auth: { persistSession: false, autoRefreshToken: false } });
+
+// Read bounded streams, including requests without Content-Length. Never buffer oversized bodies.
+async function boundedBody(req: Request, max: number): Promise<string | null> {
+  const size = req.headers.get('content-length');
+  if (size !== null && (!/^\d+$/.test(size) || Number(size) > max)) return null;
+  if (!req.body) return '';
+  const reader = req.body.getReader(), chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > max) { void reader.cancel().catch(() => {}); return null; }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total); let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return new TextDecoder().decode(bytes);
+  } catch (_) { return null; }
+}
+async function allowRate(scope: string, subject: string, failOpen = false): Promise<boolean> {
+  try {
+    const { data, error } = await admin.rpc('security_rate_allow', { p_scope: scope, p_subject: subject });
+    if (error || typeof data !== 'boolean') { console.error('security rate unavailable', scope, error?.code); return failOpen; }
+    return data;
+  } catch (_) { return failOpen; }
+}
+
 
 // Аккаунт ищем только по таблице tg_users, а не по почте: так никто не сможет заранее зарегистрировать
 // «чужую» почту по форме и попасть в аккаунт человека, который потом войдёт через Telegram
@@ -191,9 +222,7 @@ const tgSend = (chat: number, text: string, markup?: unknown) => fetch(`https://
 // Подарок PRO другу: друг ищется по нику Telegram среди тех, кто уже входил в P2Pro
 // Не больше 5 счетов за 10 минут на аккаунт: защита от спама счетами (платёжная система может счесть это мошенничеством)
 async function tooMany(uid: string) {
-  const { count } = await admin.from('crypto_invoices').select('id', { count: 'exact', head: true })
-    .or(`user_id.eq.${uid},gift_from.eq.${uid}`).gte('created_at', new Date(Date.now() - 10 * 60e3).toISOString());
-  return (count ?? 0) >= 5;
+  return !(await allowRate('invoice', uid));
 }
 // Персональная цена человека. Скидка по промокоду (once, 27-promo-once.sql) — только на свою первую покупку, не на подарки
 async function myPrice(uid: string, cols: string, gift: boolean): Promise<Record<string, number> | null> {
@@ -227,6 +256,8 @@ async function giftTarget(nick: unknown, buyer: string): Promise<Gift | { error:
 async function giftFind(body: { gift_find?: string; access_token?: string }) {
   const { data: ud, error: ue } = await admin.auth.getUser(typeof body.access_token === 'string' ? body.access_token : '');
   if (ue || !ud?.user) return json({ error: 'auth' }, 401);
+  if (ud.user.banned_until && Date.parse(ud.user.banned_until) > Date.now()) return json({ error: 'blocked' }, 403);
+  if (!(await allowRate('gift', ud.user.id))) return json({ error: 'too_many' }, 429);
   const g = await giftTarget(body.gift_find, ud.user.id);
   // Имя — только первые буквы: чтобы подтвердить «тот ли это человек», но не раскрывать, кто пользуется P2Pro
   if ('error' in g) return json(g, 404);
@@ -240,17 +271,24 @@ async function giftFind(body: { gift_find?: string; access_token?: string }) {
 async function xrWebhook(req: Request, raw: string) {
   const ts = req.headers.get('signature-timestamp') ?? '', sig = (req.headers.get('signature') ?? '').toLowerCase();
   if (!XR_SECRET || !ts || !sig) return new Response('forbidden', { status: 403 });
-  if (Math.abs(Date.now() - Number(ts)) > 15 * 60e3) return new Response('stale', { status: 403 });   // старое уведомление не принимаем повторно
+  if (!/^\d{13}$/.test(ts) || Math.abs(Date.now() - Number(ts)) > 15 * 60e3) return new Response('stale', { status: 403 });   // старое уведомление не принимаем повторно
   if (!same(hex(await hmac(enc.encode(XR_SECRET), `${ts}.${raw}`)), sig)) return new Response('forbidden', { status: 403 });
   let w: { data?: { event?: string; invoice?: { id?: string; clientInvoiceId?: string; status?: string; priceAmount?: string; priceCurrency?: string } } } = {};
   try { w = JSON.parse(raw); } catch (_) { return new Response('bad', { status: 400 }); }
   const inv = w.data?.invoice;
   if (w.data?.event !== 'invoice_status_changed' || inv?.status !== 'paid' || !/^p2p_[a-f0-9]{32}$/.test(inv.clientInvoiceId ?? '')) return new Response('ok');
+  const { data: local, error: le } = await admin.from('crypto_invoices').select('id, provider, xr_id, price_rub').eq('id', inv.clientInvoiceId).maybeSingle();
+  if (le) return new Response('retry', { status: 500 });
+  if (!local || local.provider !== 'xrocket' || !local.xr_id) return new Response('ok');
   // Перепроверяем у самого xRocket, что счёт действительно оплачен
   const chk = await xr('/api/v1/invoice?clientInvoiceId=' + inv.clientInvoiceId);
   const live = chk.data?.data ?? chk.data;
   if (!chk.ok || live?.status !== 'paid') { console.error('xr check', chk.status, live?.status); return new Response('not paid', { status: 409 }); }
-  const { data: g, error } = await admin.rpc('crypto_grant_pro', { p_invoice: inv.clientInvoiceId, p_amount: String(live.priceAmount ?? inv.priceAmount ?? ''), p_currency: String(live.priceCurrency ?? inv.priceCurrency ?? '') });
+  const amt = positiveAmount(live.priceAmount), cur = typeof live.priceCurrency === 'string' ? live.priceCurrency.toUpperCase() : '';
+  if (String(live.id ?? '') !== local.xr_id || live.clientInvoiceId !== local.id || amt === null || !['USDT','RUB'].includes(cur) || (cur === 'RUB' && amt < Number(local.price_rub))) {
+    console.error('xr invoice verification failed', local.id); return new Response('retry', { status: 500 });
+  }
+  const { data: g, error } = await admin.rpc('crypto_grant_pro', { p_invoice: inv.clientInvoiceId, p_amount: String(amt), p_currency: cur });
   if (error) { console.error('crypto grant', error); return new Response('retry', { status: 500 }); }   // xRocket пришлёт ещё раз
   await grantNotify(g as Grant, inv.clientInvoiceId!, `${live.priceAmount ?? ''} ${live.priceCurrency ?? ''}`, true);
   return new Response('ok');
@@ -306,7 +344,7 @@ async function plInvoice(body: { pl_invoice?: string; access_token?: string; gif
     return: body.tg ? 'https://t.me/P2ProAppBot?start=paid' : SITE + (body.crypto ? '?paid=crypto' : body.card ? '?paid=card' : '?paid=sbp'), failedUrl: body.tg ? 'https://t.me/P2ProAppBot' : SITE, payload: id }) });
   const link = r.data?.redirect ?? r.data?.url, tx = r.data?.transactionId;
   if (!r.ok || !link || !tx) {
-    console.error('pl invoice', r.status, r.data);
+    console.error('pl invoice', r.status);
     const why = [r.status, r.data?.message ?? r.data?.title ?? r.data?.error].filter(Boolean).join(' · ').slice(0, 200);
     // Крипта не включена в кабинете Platega или Platega не отвечает — приложение покажет понятное сообщение
     return json({ error: body.crypto ? 'crypto_off' : 'pl', detail: why || 'нет ответа' }, 502);
@@ -315,6 +353,11 @@ async function plInvoice(body: { pl_invoice?: string; access_token?: string; gif
   return json({ id, link, amount: price });
 }
 
+// Provider response must contain a real positive decimal, not null, bool, NaN or Infinity.
+function positiveAmount(v: unknown): number | null {
+  if (typeof v !== 'number' && !(typeof v === 'string' && /^\d+(?:\.\d+)?$/.test(v))) return null;
+  const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null;
+}
 // Уведомление от Platega. Подлинность: Platega присылает наш ID мерчанта и API-ключ в заголовках.
 // Статус всё равно перепроверяем запросом к самой Platega — верим только её ответу
 async function plWebhook(req: Request, raw: string) {
@@ -324,22 +367,28 @@ async function plWebhook(req: Request, raw: string) {
   try { w = JSON.parse(raw); } catch (_) { return new Response('bad', { status: 400 }); }
   const tx = String(w.id ?? '');
   if (!/^[0-9a-f-]{36}$/i.test(tx)) return new Response('ok');
-  const { data: inv } = await admin.from('crypto_invoices').select('id, price_rub').eq('pl_id', tx).maybeSingle();
-  if (!inv) return new Response('ok');   // не наш платёж
+  const { data: inv, error: ie } = await admin.from('crypto_invoices').select('id, price_rub, provider').eq('pl_id', tx).maybeSingle();
+  if (ie) return new Response('retry', { status: 500 });
+  if (!inv || !['platega','platega_card','platega_crypto'].includes(inv.provider)) return new Response('ok');   // не наш платёж
   const chk = await pl('/transaction/' + tx);
   const live = chk.data?.status as string | undefined;
-  if (!chk.ok || !live) { console.error('pl check', chk.status, chk.data); return new Response('retry', { status: 500 }); }   // Platega пришлёт ещё раз
+  if (!chk.ok || !live) { console.error('pl check', chk.status); return new Response('retry', { status: 500 }); }   // Platega пришлёт ещё раз
   if (live === 'CONFIRMED') {
-    const amt = chk.data?.paymentDetails?.amount, cur = chk.data?.paymentDetails?.currency ?? 'RUB';
-    // Сумма должна покрывать цену счёта: иначе PRO не выдаём и пишем владельцу (счёт создаём мы, так что это сбой или подмена)
-    if (String(cur).toUpperCase() === 'RUB' && Number(amt) + 0.01 < Number(inv.price_rub)) {
-      console.error('pl amount mismatch', inv.id, amt, inv.price_rub);
-      await tgSend(ADMIN_ID, `⚠️ <b>Platega: сумма меньше цены</b>\nСчёт <code>${inv.id}</code>: оплачено ${amt} ${cur}, цена ${inv.price_rub} ₽. PRO не выдан — проверьте вручную.`);
-      return new Response('ok');
+    const amt = positiveAmount(chk.data?.paymentDetails?.amount), cur = typeof chk.data?.paymentDetails?.currency === 'string' ? chk.data.paymentDetails.currency.toUpperCase() : '';
+    // Всегда создаём счёт в RUB (в том числе метод 13). Не выдаём PRO при любом неподтверждённом реквизите.
+    const expected = positiveAmount(inv.price_rub);
+    const correctId = String(chk.data?.id ?? chk.data?.transactionId ?? '').toLowerCase() === tx.toLowerCase();
+    const correctPayload = !chk.data?.payload || chk.data.payload === inv.id;
+    if (!correctId || !correctPayload || amt === null || expected === null || cur !== 'RUB' || amt < expected) {
+      console.error('pl invoice verification failed', inv.id);
+      if (await allowRate('payment_alert', inv.id)) await tgSend(ADMIN_ID, `⚠️ <b>Platega: не подтверждены сумма или реквизиты</b>\nСчёт <code>${inv.id}</code>. PRO не выдан автоматически. Проверьте платёж в кабинете.`);
+      return new Response('retry', { status: 500 });
     }
     const { data: g, error } = await admin.rpc('crypto_grant_pro', { p_invoice: inv.id, p_amount: String(amt ?? ''), p_currency: String(cur) });
     if (error) { console.error('pl grant', error); return new Response('retry', { status: 500 }); }
     await grantNotify(g as Grant, inv.id, `${amt ?? ''} ${cur}`, false);
+  } else if (String(chk.data?.id ?? chk.data?.transactionId ?? '').toLowerCase() !== tx.toLowerCase() || (chk.data?.payload && chk.data.payload !== inv.id)) {
+    console.error('pl status verification failed', inv.id); return new Response('retry', { status: 500 });
   } else if (live === 'CHARGEBACKED') {
     const { data: c, error } = await admin.rpc('pay_chargeback', { p_invoice: inv.id });
     if (error) { console.error('pl chargeback', error); return new Response('retry', { status: 500 }); }
@@ -353,7 +402,8 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return json({ error: 'method' }, 405);
   if (!TOKEN || !SB_URL || !SERVICE) return json({ error: 'server' }, 500);
-  const raw = await req.text().catch(() => '');
+  const raw = await boundedBody(req, 65536);
+  if (raw === null) return json({ error: 'too_large' }, 413);
   if (req.headers.get('signature')) return xrWebhook(req, raw);   // уведомление от xRocket об оплате
   if (req.headers.get('x-merchantid')) return plWebhook(req, raw).catch((e) => { console.error('pl webhook', e); return new Response('retry', { status: 500 }); });   // от Platega
   // deno-lint-ignore no-explicit-any
@@ -369,9 +419,10 @@ Deno.serve(async (req) => {
   }
   if (typeof body?.web_login === 'string') return webLogin(body.web_login);
   const initData = typeof body?.initData === 'string' ? body.initData.slice(0, 8192) : '';
-  const tg = initData ? await checkInit(initData) : null;
+  const tg = initData ? await checkInit(initData, body?.check || body?.invoice ? MAX_AGE : 3600) : null;
   if (tg === 'old') return json({ error: 'old' }, 401);
   if (!tg) return json({ error: 'bad' }, 401);
+  if (!(await allowRate('login', String(tg.id)))) return json({ error: 'too_many' }, 429);
   const blocked = await blockedTg(tg.id).catch(() => null);
   if (blocked === null) return json({ error: 'server' }, 503);   // проверить не вышло — не пускаем
   if (blocked) return json({ error: 'blocked' }, 403);
@@ -392,6 +443,7 @@ Deno.serve(async (req) => {
     catch (e) { console.error('stars price', e); return json({ error: 'price_unavailable' }, 503); }
     const amount = cp[period];
     if (!expectsPrice(body.expected_amount, amount)) return json({ error: 'price_changed', amount }, 409);
+    if (await tooMany(ud.user.id)) return json({ error: 'too_many' }, 429);
     let payload = JSON.stringify({ u: ud.user.id, p: period, ...(gift ? { g: gift.id } : {}) });
     if (cp.campaign) {
       // Цену фиксируем только для новых акционных счетов. Старые payload продолжают работать, как раньше.

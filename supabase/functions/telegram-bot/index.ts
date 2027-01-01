@@ -50,6 +50,35 @@ const esc = (s: string) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt
 // Текстовые команды /stats, /user, /give, /revoke, /promo тоже работают. Обычный текст от владельца — поиск пользователя
 // (или черновик рассылки/поста, если бот его ждёт). Раз в 10 минут Supabase будит бота (09-cron.sql) — см. tick()
 const admin = createClient(SB_URL, SERVICE, { auth: { persistSession: false, autoRefreshToken: false } });
+
+// Read bounded streams, including requests without Content-Length. Never buffer oversized bodies.
+async function boundedBody(req: Request, max: number): Promise<string | null> {
+  const size = req.headers.get('content-length');
+  if (size !== null && (!/^\d+$/.test(size) || Number(size) > max)) return null;
+  if (!req.body) return '';
+  const reader = req.body.getReader(), chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > max) { void reader.cancel().catch(() => {}); return null; }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total); let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return new TextDecoder().decode(bytes);
+  } catch (_) { return null; }
+}
+async function allowRate(scope: string, subject: string, failOpen = false): Promise<boolean> {
+  try {
+    const { data, error } = await admin.rpc('security_rate_allow', { p_scope: scope, p_subject: subject });
+    if (error || typeof data !== 'boolean') { console.error('security rate unavailable', scope, error?.code); return failOpen; }
+    return data;
+  } catch (_) { return failOpen; }
+}
+
 const DAY = 864e5, PAGE = 10;
 const CHANNEL = '@P2ProChannel';
 const BOT_LINK = 'https://t.me/P2ProAppBot?start=channel';   // в канале кнопка мини-аппа не работает — ведём в бота
@@ -2606,7 +2635,7 @@ async function myCallback(cq: { id: string; data?: string; from?: { id: number; 
 // Страница admin.html шлёт сюда { admin_api: 'действие', access_token, ... }. Пускаем только владельца:
 // сессию проверяет Supabase, а Telegram id этого аккаунта должен совпасть с ADMIN_ID. Уведомления в бот приходят как раньше
 const ACORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type, apikey, authorization, x-client-info', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
-const aj = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...ACORS, 'content-type': 'application/json' } });
+const aj = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...ACORS, 'content-type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 type ATrade = { user_id: string; ts: string; updated_at: string; data: { ex?: string; bank?: string; profit?: number; sum?: number; cur?: string; mode?: string } };
 // Все сделки, только нужные поля (Supabase отдаёт по 1000 строк)
 async function allTrades(cols = 'user_id, ts, updated_at'): Promise<ATrade[]> {
@@ -3336,13 +3365,14 @@ async function blCallback(chatId: number, msgId: number | null, act: string, idR
 // Запросы приложения (только PRO): проверка ников, подробности, свои жалобы, новая жалоба
 async function blApi(body: Record<string, unknown>) {
   if (!SERVICE || !TOKEN) return aj({ error: 'server' }, 500);
-  await blCols();
   const { data: ud, error: ue } = await admin.auth.getUser(typeof body.access_token === 'string' ? body.access_token : '');
   if (ue || !ud?.user) return aj({ error: 'auth' }, 401);
   const u = ud.user as AUser;
   if (isBanned(u)) return aj({ error: 'blocked' }, 403);
   if (!isPro(await subOf(u.id))) return aj({ error: 'pro' }, 403);
   const act = String(body.bl_api);
+  if (!(await allowRate('blacklist', u.id))) return aj({ error: 'Слишком много запросов — подождите минуту' }, 429);
+  await blCols();
   try {
     if (act === 'lookup') {
       const nicks = [...new Set((Array.isArray(body.nicks) ? body.nicks : []).slice(0, 500).map(blNick).filter(blOkNick))];
@@ -3364,7 +3394,7 @@ async function blApi(body: Record<string, unknown>) {
         if (k === 'agent') { const r = FDX_EX[String(body.exchange ?? '').toLowerCase()]; throw new Error(r ? 'Впишите ник (точно, с учётом регистра)' : 'Выберите биржу'); }
         throw new Error(k === 'tg' ? 'Впишите @username (от 5 символов) или числовой Telegram ID' : 'Карта — 16 или 19 цифр, телефон — с кодом страны');
       }
-      if (fdxFlood(u.id)) throw new Error('Слишком много проверок — подождите минуту');
+      if (fdxFlood(u.id) || !(await allowRate('fraudex', u.id))) throw new Error('Слишком много проверок — подождите минуту');
       const res = await fdx('/v1/blacklist/check', { target: t });
       if (res.status !== 200) {
         console.error('fdx check', res.status, res.data);   // 401/403 — проблема с ключом: видно только в логах, пользователю — общий ответ
@@ -3380,6 +3410,7 @@ async function blApi(body: Record<string, unknown>) {
         reason: r.reason, reward: r.reward && r.reward !== 'no' ? BL_REWARDS[r.reward] : '', at: r.created_at })) });
     }
     if (act === 'report') {
+      if (!(await allowRate('report', u.id))) return aj({ error: 'Слишком много попыток отправить жалобу — попробуйте завтра' }, 429);
       const shown = String(body.nick ?? '').trim().replace(/^@+/, '').replace(/\s+/g, ' ').slice(0, 40), nick = blNick(shown);
       if (!blOkNick(nick)) throw new Error('Впишите ник мошенника');
       const kind = String(body.kind ?? ''); if (!(kind in BL_KINDS)) throw new Error('Выберите, что случилось');
@@ -4285,8 +4316,9 @@ async function adminApi(body: Record<string, unknown>) {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: ACORS });
-  if (SERVICE) await blCols().catch(() => {});   // один раз на запуск: есть ли колонки шага 32
-  const raw = await req.text().catch(() => '');
+  if (req.method !== 'POST') return aj({ error: 'method' }, 405);
+  const raw = await boundedBody(req, 10 * 1024 * 1024);
+  if (raw === null) return aj({ error: 'Слишком большой запрос' }, 413);
   // deno-lint-ignore no-explicit-any
   let update: any = null;
   try { update = JSON.parse(raw); } catch (_) { /* не JSON */ }
@@ -4297,6 +4329,7 @@ Deno.serve(async (req) => {
   if (typeof update?.admin_api === 'string') return adminApi(update).catch((e) => { console.error('admin api', e); return aj({ error: 'server' }, 500); });
   // Принимаем запросы только от Telegram и от расписания Supabase: оба присылают секрет, который мы задали
   if (!SECRET || req.headers.get('x-telegram-bot-api-secret-token') !== SECRET) return new Response('forbidden', { status: 403 });
+  if (SERVICE) await blCols().catch(() => {}); // only after a trusted Telegram/cron request
   if (update?.cron === 'daily') { if (TOKEN && SERVICE) background(dailyFanout()); return new Response('ok'); }
   if (update?.cron) { if (TOKEN && SERVICE) await tick().catch((e) => console.error('tick', e)); return new Response('ok'); }
   if (update?.rate_post === 'channel' || update?.rate_post === 'admin') {
@@ -4315,7 +4348,7 @@ Deno.serve(async (req) => {
   // Нажатие кнопки в админ-панели
   const cq = update?.callback_query;
   const who = cq?.from?.id ?? update?.message?.from?.id;
-  if (who && !isAdmin(who) && flood(who)) { if (cq) await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Слишком часто — подождите немного' }); return new Response('ok'); }
+  if (who && !isAdmin(who) && (flood(who) || (SERVICE && !(await allowRate('bot', String(who), true))))) { if (cq) await tg('answerCallbackQuery', { callback_query_id: cq.id, text: 'Слишком часто — подождите немного' }); return new Response('ok'); }
   if (cq && /^l[gn]:/.test(cq.data ?? '') && SERVICE) { await loginAnswer(cq).catch((e) => console.error('login', e)); return new Response('ok'); }
   // Кнопки меню и админки отвечаем Telegram сразу, а работу (картинки, подсчёты по всем сделкам) доделываем после.
   // Иначе Telegram ждёт, считает бота зависшим, шлёт нажатие повторно и держит остальные сообщения в очереди
